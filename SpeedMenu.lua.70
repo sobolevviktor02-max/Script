@@ -1,0 +1,2389 @@
+print("[SpeedMenu] загрузка скрипта...")
+pcall(function() game:GetService("StarterGui"):SetCore("SendNotification",{Title="W1NTEZ YT",Text="Скрипт запущен, строю меню…",Duration=4}) end)
+local __smOk, __smErr = xpcall(function()
+--[[
+  🎄 Скрипт от W1NTEZ YT на любую игру (Luau)
+  • Скорость, ноклип, полёт, бессмертие, телепорт, FOV
+  • Прокрутка колёсиком / пальцем, окно можно растягивать за уголок ◢
+  • Настройки сохраняются между запусками (если есть writefile)
+  • RightShift — скрыть / показать, заголовок — перетаскивать, «—» — свернуть
+]]
+
+-- ждём, пока игра и игрок полностью загрузятся (нужно для любых игр и запускателей)
+pcall(function()
+	if not game:IsLoaded() then game.Loaded:Wait() end
+	local P = game:GetService("Players")
+	local t0 = os.clock()
+	while not P.LocalPlayer and os.clock() - t0 < 30 do task.wait(0.1) end
+end)
+-- САМОВОССТАНОВЛЕНИЕ: если прошлый запуск не дошёл до конца (флаг остался), сбрасываем сохранённый вид/тему/кнопки и стартуем «с чистого листа»
+pcall(function()
+	if type(isfile) == "function" and type(writefile) == "function" then
+		local dirty = false
+		if isfile("SpeedMenu_boot.flag") then
+			local okR, c = pcall(readfile, "SpeedMenu_boot.flag")
+			dirty = not (okR and c == "ok")
+		end
+		if dirty then
+			for _, f in ipairs({"SpeedMenu_ui.json", "SpeedMenu_hot.json", "SpeedMenu_theme.txt", "SpeedMenu_bgcfg.json"}) do
+				pcall(function() if isfile(f) then if type(delfile) == "function" then delfile(f) else writefile(f, "") end end end)
+			end
+			pcall(function() game:GetService("StarterGui"):SetCore("SendNotification", {Title = "W1NTEZ YT", Text = "Прошлый запуск не завершился — вид меню сброшен, запускаю заново.", Duration = 6}) end)
+		end
+		writefile("SpeedMenu_boot.flag", tostring(os.time()))
+	end
+end)
+-- если скрипт уже запущен — сначала полностью закрываем прошлую копию
+if type(_G.SpeedMenuClose) == "function" then pcall(_G.SpeedMenuClose) end
+_G.SpeedMenuCleanup = {}
+-- запоминаем все подписки на события, чтобы «Закрыть скрипт» могла их отключить
+local __trk = {conns = {}}
+do
+	local ty = typeof or type
+	local function wrapSignal(sig)
+		return setmetatable({}, {__index = function(_, k)
+			if k == "Connect" or k == "connect" or k == "Once" then
+				return function(_, fn)
+					local c = sig[k](sig, fn)
+					table.insert(__trk.conns, c)
+					return c
+				end
+			end
+			local v = sig[k]
+			if type(v) == "function" then return function(_, ...) return v(sig, ...) end end
+			return v
+		end})
+	end
+	function __trk.wrap(svc)
+		return setmetatable({}, {
+			__index = function(_, k)
+				local v = svc[k]
+				if ty(v) == "RBXScriptSignal" then return wrapSignal(v) end
+				if type(v) == "function" then return function(_, ...) return v(svc, ...) end end
+				return v
+			end,
+			__newindex = function(_, k, v) svc[k] = v end,
+		})
+	end
+end
+
+__trk.errlog = {}
+__trk.closed = false
+table.insert(_G.SpeedMenuCleanup, function() __trk.closed = true end)
+function __trk.report(tag, e)
+	local msg = "[" .. tostring(tag) .. "] " .. tostring(e)
+	table.insert(__trk.errlog, msg)
+	warn("[SpeedMenu] ошибка в блоке " .. msg)
+	pcall(function()
+		game:GetService("StarterGui"):SetCore("SendNotification", {Title = "Speed Menu: ошибка", Text = string.sub(msg, 1, 140), Duration = 8})
+	end)
+end
+
+local Players      = game:GetService("Players")
+local UIS          = __trk.wrap(game:GetService("UserInputService"))
+local RunService   = __trk.wrap(game:GetService("RunService"))
+local TweenService = game:GetService("TweenService")
+local HttpService  = game:GetService("HttpService")
+local lp           = Players.LocalPlayer
+
+local DEFAULT, MIN, MAX = 16, 0, 500
+local FMIN, FMAX = 5, 300
+local VMIN, VMAX = 40, 120
+local speed, enabled = 50, false
+local flySpeed, flying = 60, false
+local noclip, god = false, false
+local fov = 70
+local esp, antiAfk = false, false
+local JMIN, JMAX = 0, 300
+local infJump, jumpOn, jumpPower = false, false, 50
+local fuelOn, durOn, planeGhost, seeThrough = false, false, false, false
+local sprintOn, sprintMult, wasSprint, voidOn = false, 2, false, false
+
+-- ===== сохранение настроек =====
+local SAVE_FILE = "SpeedMenu.json"
+local canSave = type(writefile) == "function" and type(readfile) == "function"
+if canSave then
+	local ok, data = pcall(function() return HttpService:JSONDecode(readfile(SAVE_FILE)) end)
+	if ok and type(data) == "table" then
+		MAX = math.clamp(tonumber(data.maxSpeed) or MAX, 50, 100000)
+		speed = math.clamp(tonumber(data.speed) or speed, MIN, MAX)
+		flySpeed = math.clamp(tonumber(data.flySpeed) or flySpeed, FMIN, FMAX)
+		fov = math.clamp(tonumber(data.fov) or fov, VMIN, VMAX)
+		jumpPower = math.clamp(tonumber(data.jumpPower) or jumpPower, JMIN, JMAX)
+	end
+end
+local saveQueued = false
+local function save()
+	if not canSave or saveQueued then return end
+	saveQueued = true
+	task.delay(1, function()
+		saveQueued = false
+		pcall(function()
+			writefile(SAVE_FILE, HttpService:JSONEncode({speed = speed, maxSpeed = MAX, flySpeed = flySpeed, fov = fov, jumpPower = jumpPower}))
+		end)
+	end)
+end
+
+-- ===== куда класть меню =====
+local function guiParent()
+	-- проверяем, что в контейнер реально можно положить меню (на некоторых запускателях CoreGui закрыт)
+	local function usable(p)
+		if not p then return false end
+		return (pcall(function()
+			local f = Instance.new("Folder")
+			f.Parent = p
+			f:Destroy()
+		end))
+	end
+	local ok, res = pcall(function() return gethui and gethui() end)
+	if ok and res and usable(res) then return res end
+	local ok2, cg = pcall(function() return game:GetService("CoreGui") end)
+	if ok2 and cg and usable(cg) then return cg end
+	return lp:WaitForChild("PlayerGui")
+end
+local parent = guiParent()
+local old = parent:FindFirstChild("SpeedMenu")
+if old then old:Destroy() end
+
+-- ===== палитра и помощники =====
+local C = {
+	bg     = Color3.fromRGB(18, 16, 28),
+	head   = Color3.fromRGB(26, 22, 42),
+	card   = Color3.fromRGB(30, 26, 46),
+	field  = Color3.fromRGB(42, 37, 64),
+	btn    = Color3.fromRGB(54, 47, 84),
+	accent = Color3.fromRGB(139, 92, 246),
+	on     = Color3.fromRGB(124, 58, 237),
+	off    = Color3.fromRGB(58, 52, 86),
+	danger = Color3.fromRGB(170, 55, 70),
+	text   = Color3.fromRGB(240, 238, 255),
+	sub    = Color3.fromRGB(165, 158, 205),
+}
+
+local function new(class, props, kids)
+	local o = Instance.new(class)
+	if class == "ScreenGui" then __trk.guis = __trk.guis or {}; table.insert(__trk.guis, o) end
+	for k, v in pairs(props) do o[k] = v end
+	for _, c in ipairs(kids or {}) do c.Parent = o end
+	return o
+end
+local function round(r) return new("UICorner", {CornerRadius = UDim.new(0, r)}) end
+local function getHum() local c = lp.Character return c and c:FindFirstChildOfClass("Humanoid") end
+local function getHRP() local c = lp.Character return c and c:FindFirstChild("HumanoidRootPart") end
+local function isPress(i) return i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch end
+local function isMove(i) return i.UserInputType == Enum.UserInputType.MouseMovement or i.UserInputType == Enum.UserInputType.Touch end
+local function tween(o, props) TweenService:Create(o, TweenInfo.new(0.15, Enum.EasingStyle.Quad), props):Play() end
+-- надёжный телепорт: слезает с сиденья, гасит скорость, двигает всего персонажа целиком и пару кадров подтверждает позицию
+local function safeTP(cf)
+	local c = lp.Character
+	local hrp = getHRP()
+	if not (c and hrp) then return false end
+	pcall(function()
+		local h = c:FindFirstChildOfClass("Humanoid")
+		if h and h.SeatPart then h.Sit = false end
+	end)
+	local function put()
+		hrp.AssemblyLinearVelocity = Vector3.zero
+		hrp.AssemblyAngularVelocity = Vector3.zero
+		if not pcall(function() c:PivotTo(cf) end) then hrp.CFrame = cf end
+	end
+	put()
+	task.spawn(function()
+		for _ = 1, 3 do
+			RunService.Heartbeat:Wait()
+			if not hrp.Parent then return end
+			put()
+		end
+	end)
+	return true
+end
+
+-- ===== окно =====
+local gui = new("ScreenGui", {Name = "SpeedMenu", ResetOnSpawn = false, ZIndexBehavior = Enum.ZIndexBehavior.Sibling})
+local main = new("Frame", {
+	Size = UDim2.fromOffset(480, 400), Position = UDim2.new(0.5, -240, 0.5, -200),
+	BackgroundColor3 = C.bg, BorderSizePixel = 0, Parent = gui,
+}, {round(14), new("UIStroke", {Color = Color3.fromRGB(150, 80, 255), Thickness = 2})})
+
+local header = new("Frame", {Size = UDim2.new(1, 0, 0, 36), BackgroundColor3 = C.head, BorderSizePixel = 0, Parent = main}, {round(12)})
+new("Frame", {Size = UDim2.new(1, 0, 0, 12), Position = UDim2.new(0, 0, 1, -12), BackgroundColor3 = C.head, BorderSizePixel = 0, Parent = header})
+new("Frame", {Size = UDim2.new(1, 0, 0, 2), Position = UDim2.new(0, 0, 1, -2), BorderSizePixel = 0, BackgroundColor3 = Color3.new(1, 1, 1), Parent = header}, {
+	new("UIGradient", {Color = ColorSequence.new(Color3.fromRGB(124, 58, 237), Color3.fromRGB(217, 70, 239))}),
+})
+new("TextLabel", {
+	Size = UDim2.new(1, -84, 1, 0), Position = UDim2.fromOffset(14, 0), BackgroundTransparency = 1,
+	Text = "🎄 Скрипт от W1NTEZ YT на любую игру", Font = Enum.Font.GothamBold, TextSize = 15, TextTruncate = Enum.TextTruncate.AtEnd, TextColor3 = C.text,
+	TextXAlignment = Enum.TextXAlignment.Left, Parent = header,
+})
+local minBtn = new("TextButton", {
+	Size = UDim2.fromOffset(28, 24), Position = UDim2.new(1, -36, 0, 6), Text = "—", Font = Enum.Font.GothamBold, TextSize = 16,
+	TextColor3 = C.text, BackgroundColor3 = C.btn, Parent = header,
+}, {round(6)})
+
+local scroll = new("ScrollingFrame", {
+	Size = UDim2.new(1, 0, 1, -36), Position = UDim2.fromOffset(0, 36), BackgroundTransparency = 1, BorderSizePixel = 0,
+	ScrollBarThickness = 4, ScrollBarImageColor3 = C.accent, ScrollingDirection = Enum.ScrollingDirection.Y,
+	CanvasSize = UDim2.new(), AutomaticCanvasSize = Enum.AutomaticSize.Y, ElasticBehavior = Enum.ElasticBehavior.Never, Parent = main,
+}, {
+	new("UIListLayout", {Padding = UDim.new(0, 8), SortOrder = Enum.SortOrder.LayoutOrder}),
+	new("UIPadding", {PaddingTop = UDim.new(0, 8), PaddingBottom = UDim.new(0, 16), PaddingLeft = UDim.new(0, 10), PaddingRight = UDim.new(0, 14)}),
+})
+
+-- ===== строительные блоки =====
+local function card(title, h, order)
+	local f = new("Frame", {Size = UDim2.new(1, 0, 0, h), BackgroundColor3 = C.card, BorderSizePixel = 0, LayoutOrder = order, Parent = scroll}, {round(10)})
+	new("TextLabel", {
+		Size = UDim2.new(1, -24, 0, 20), Position = UDim2.fromOffset(12, 6), BackgroundTransparency = 1, Text = title,
+		Font = Enum.Font.GothamBold, TextSize = 11, TextColor3 = C.accent, TextXAlignment = Enum.TextXAlignment.Left, Parent = f,
+	})
+	return f
+end
+local function label(p, text, y, w)
+	return new("TextLabel", {
+		Size = UDim2.new(1, -(w or 118), 0, 28), Position = UDim2.fromOffset(12, y), BackgroundTransparency = 1, Text = text,
+		Font = Enum.Font.Gotham, TextSize = 13, TextColor3 = C.sub, TextXAlignment = Enum.TextXAlignment.Left, Parent = p,
+	})
+end
+local function numBox(p, y, v)
+	return new("TextBox", {
+		Size = UDim2.fromOffset(90, 28), Position = UDim2.new(1, -102, 0, y), Text = tostring(v), ClearTextOnFocus = false,
+		Font = Enum.Font.GothamBold, TextSize = 14, TextColor3 = C.text, BackgroundColor3 = C.field, Parent = p,
+	}, {round(6)})
+end
+local function slider(p, y)
+	local track = new("Frame", {Size = UDim2.new(1, -24, 0, 8), Position = UDim2.fromOffset(12, y), BackgroundColor3 = C.field, BorderSizePixel = 0, Parent = p}, {round(4)})
+	local fill = new("Frame", {Size = UDim2.fromScale(0, 1), BackgroundColor3 = C.accent, BorderSizePixel = 0, Parent = track}, {round(4)})
+	local knob = new("Frame", {
+		Size = UDim2.fromOffset(18, 18), AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0, 0.5),
+		BackgroundColor3 = Color3.new(1, 1, 1), BorderSizePixel = 0, Parent = track,
+	}, {round(9)})
+	local hit = new("TextButton", {Size = UDim2.new(1, 0, 0, 30), Position = UDim2.fromOffset(0, -11), BackgroundTransparency = 1, Text = "", Parent = track})
+	return track, fill, knob, hit
+end
+local function row(p, y, h)
+	return new("Frame", {Size = UDim2.new(1, -24, 0, h), Position = UDim2.fromOffset(12, y), BackgroundTransparency = 1, Parent = p}, {
+		new("UIListLayout", {FillDirection = Enum.FillDirection.Horizontal, Padding = UDim.new(0, 6), SortOrder = Enum.SortOrder.LayoutOrder}),
+	})
+end
+local function cellSize(n) return UDim2.new(1 / n, -6 * (n - 1) / n, 1, 0) end
+local function cell(r, n, text, bg)
+	return new("TextButton", {
+		Size = cellSize(n), LayoutOrder = #r:GetChildren(), Text = text, Font = Enum.Font.GothamBold, TextSize = 12,
+		TextColor3 = C.text, BackgroundColor3 = bg or C.btn, Parent = r,
+	}, {round(8)})
+end
+local function cellBox(r, n, placeholder)
+	return new("TextBox", {
+		Size = cellSize(n), LayoutOrder = #r:GetChildren(), Text = "", PlaceholderText = placeholder, ClearTextOnFocus = false,
+		Font = Enum.Font.GothamBold, TextSize = 13, TextColor3 = C.text, PlaceholderColor3 = Color3.fromRGB(120, 126, 160),
+		BackgroundColor3 = C.field, Parent = r,
+	}, {round(6)})
+end
+
+-- ===== карточка: скорость =====
+local c1 = card("СКОРОСТЬ ХОДЬБЫ", 202, 1)
+local toggle = new("TextButton", {
+	Size = UDim2.new(1, -24, 0, 32), Position = UDim2.fromOffset(12, 28), Font = Enum.Font.GothamBold, TextSize = 14,
+	Text = "ВЫКЛ", TextColor3 = C.text, BackgroundColor3 = C.danger, Parent = c1,
+}, {round(8)})
+label(c1, "Значение", 66)
+local box = numBox(c1, 66, speed)
+local track, fill, knob, hit = slider(c1, 108)
+local presetRow = row(c1, 124, 28)
+local presetBtns = {}
+for _, v in ipairs({16, 50, 100, 200, 350}) do
+	local b = cell(presetRow, 6, tostring(v))
+	table.insert(presetBtns, {b, v})
+end
+local maxPreset = cell(presetRow, 6, "МАКС")
+label(c1, "Предел скорости", 162)
+local limBox = numBox(c1, 162, MAX)
+
+-- ===== карточка: режимы =====
+local c2 = card("РЕЖИМЫ", 114, 2)
+local modeRow = row(c2, 28, 34)
+local noclipBtn = cell(modeRow, 3, "Ноклип", C.off)
+local flyBtn    = cell(modeRow, 3, "Полёт", C.off)
+local godBtn    = cell(modeRow, 3, "Бессмертие", C.off)
+local planeRow  = row(c2, 68, 34)
+local planeBtn  = cell(planeRow, 2, "Сквозь препятствия", C.off)
+local seeBtn    = cell(planeRow, 2, "Прозрачный", C.off)
+
+-- ===== карточка: полёт =====
+local c3 = card("СКОРОСТЬ ПОЛЁТА", 112, 3)
+label(c3, "Значение", 28)
+local fbox = numBox(c3, 28, flySpeed)
+local ftrack, ffill, fknob, fhit = slider(c3, 70)
+new("TextLabel", {
+	Size = UDim2.new(1, -24, 0, 18), Position = UDim2.fromOffset(12, 86), BackgroundTransparency = 1,
+	Text = "WASD + Space ↑ / LeftCtrl ↓  (на телефоне — джойстик)", Font = Enum.Font.Gotham, TextSize = 10,
+	TextColor3 = C.sub, TextXAlignment = Enum.TextXAlignment.Left, Parent = c3,
+})
+
+-- ===== карточка: телепорт =====
+local c4 = card("ТЕЛЕПОРТ", 106, 4)
+local tpRow = row(c4, 28, 28)
+local tpBoxes = {cellBox(tpRow, 3, "X"), cellBox(tpRow, 3, "Y"), cellBox(tpRow, 3, "Z")}
+local tpBtnRow = row(c4, 62, 32)
+local posBtn   = cell(tpBtnRow, 3, "Моя поз.")
+local tpBtn    = cell(tpBtnRow, 3, "ТП", C.accent)
+local spawnBtn = cell(tpBtnRow, 3, "На спавн")
+
+-- ===== карточка: камера =====
+local c5 = card("КАМЕРА", 84, 5)
+label(c5, "Угол обзора (FOV)", 28)
+local fovBox = numBox(c5, 28, fov)
+local fovTrack, fovFill, fovKnob, fovHit = slider(c5, 70)
+
+-- ===== карточка: прочее =====
+local c6 = card("ПРОЧЕЕ", 74, 6)
+local miscRow = row(c6, 28, 34)
+local espBtn    = cell(miscRow, 3, "ESP", C.off)
+local afkBtn    = cell(miscRow, 3, "Анти-АФК", C.off)
+local rejoinBtn = cell(miscRow, 3, "Перезайти")
+
+-- ===== карточка: прыжок =====
+local c7 = card("ПРЫЖОК", 124, 7)
+local jumpRow = row(c7, 28, 32)
+local jumpBtn = cell(jumpRow, 2, "Своя высота", C.off)
+local infBtn  = cell(jumpRow, 2, "Беск. прыжок", C.off)
+label(c7, "Сила прыжка", 66)
+local jbox = numBox(c7, 66, jumpPower)
+local jtrack, jfill, jknob, jhit = slider(c7, 108)
+
+-- ===== карточка: топливо =====
+local c8 = card("БЕСКОНЕЧНОЕ ТОПЛИВО", 104, 8)
+local fuelBtn = new("TextButton", {
+	Size = UDim2.new(1, -24, 0, 32), Position = UDim2.fromOffset(12, 28), Font = Enum.Font.GothamBold, TextSize = 13,
+	Text = "Беск. топливо", TextColor3 = C.text, BackgroundColor3 = C.off, Parent = c8,
+}, {round(8)})
+local fuelBox = new("TextBox", {
+	Size = UDim2.new(1, -24, 0, 26), Position = UDim2.fromOffset(12, 66), Text = "fuel, gas, petrol, бензин, топливо",
+	PlaceholderText = "имена значений через запятую", ClearTextOnFocus = false, Font = Enum.Font.Gotham, TextSize = 12,
+	TextColor3 = C.text, PlaceholderColor3 = Color3.fromRGB(120, 126, 160), BackgroundColor3 = C.field, Parent = c8,
+}, {round(6)})
+
+-- ===== карточка: самолёт / сканер =====
+local c9 = card("САМОЛЁТ И СКАНЕР ЗНАЧЕНИЙ", 258, 9)
+local durBtn = new("TextButton", {
+	Size = UDim2.new(1, -24, 0, 32), Position = UDim2.fromOffset(12, 28), Font = Enum.Font.GothamBold, TextSize = 13,
+	Text = "Неломаемый самолёт", TextColor3 = C.text, BackgroundColor3 = C.off, Parent = c9,
+}, {round(8)})
+local durBox = new("TextBox", {
+	Size = UDim2.new(1, -24, 0, 26), Position = UDim2.fromOffset(12, 66), Text = "health, hp, durab, прочн",
+	PlaceholderText = "имена значений через запятую", ClearTextOnFocus = false, Font = Enum.Font.Gotham, TextSize = 12,
+	TextColor3 = C.text, PlaceholderColor3 = Color3.fromRGB(120, 126, 160), BackgroundColor3 = C.field, Parent = c9,
+}, {round(6)})
+local scanBtn = new("TextButton", {
+	Size = UDim2.new(1, -24, 0, 30), Position = UDim2.fromOffset(12, 100), Font = Enum.Font.GothamBold, TextSize = 13,
+	Text = "Сканировать значения (сядь в самолёт)", TextColor3 = C.text, BackgroundColor3 = C.btn, Parent = c9,
+}, {round(8)})
+local scanOut = new("TextLabel", {
+	Size = UDim2.new(1, -24, 0, 112), Position = UDim2.fromOffset(12, 138), BackgroundColor3 = C.field, Text = "Здесь появятся имена значений",
+	Font = Enum.Font.Gotham, TextSize = 11, TextColor3 = C.sub, TextWrapped = true, TextTruncate = Enum.TextTruncate.AtEnd,
+	TextXAlignment = Enum.TextXAlignment.Left, TextYAlignment = Enum.TextYAlignment.Top, Parent = c9,
+}, {round(6), new("UIPadding", {PaddingLeft = UDim.new(0, 6), PaddingRight = UDim.new(0, 6), PaddingTop = UDim.new(0, 4)})})
+
+-- ===== уголок для растягивания =====
+local grip = new("TextButton", {
+	Size = UDim2.fromOffset(20, 20), AnchorPoint = Vector2.new(1, 1), Position = UDim2.new(1, -3, 1, -3),
+	BackgroundTransparency = 1, Text = "◢", Font = Enum.Font.GothamBold, TextSize = 13, TextColor3 = C.sub, ZIndex = 5, Parent = main,
+})
+
+-- ===== обновление интерфейса =====
+local function paint(btn, on, onC, offC)
+	tween(btn, {BackgroundColor3 = on and (onC or C.on) or (offC or C.off)})
+end
+local function refreshUI()
+	local r = (speed - MIN) / (MAX - MIN)
+	fill.Size = UDim2.fromScale(r, 1); knob.Position = UDim2.fromScale(r, 0.5)
+	if not box:IsFocused() then box.Text = tostring(speed) end
+	toggle.Text = enabled and ("ВКЛ  ·  " .. speed) or "ВЫКЛ"
+	paint(toggle, enabled, C.on, C.danger)
+
+	local fr = (flySpeed - FMIN) / (FMAX - FMIN)
+	ffill.Size = UDim2.fromScale(fr, 1); fknob.Position = UDim2.fromScale(fr, 0.5)
+	if not fbox:IsFocused() then fbox.Text = tostring(flySpeed) end
+
+	local vr = (fov - VMIN) / (VMAX - VMIN)
+	fovFill.Size = UDim2.fromScale(vr, 1); fovKnob.Position = UDim2.fromScale(vr, 0.5)
+	if not fovBox:IsFocused() then fovBox.Text = tostring(fov) end
+
+	paint(noclipBtn, noclip); paint(flyBtn, flying); paint(godBtn, god)
+	paint(espBtn, esp); paint(afkBtn, antiAfk)
+
+	local jr = (jumpPower - JMIN) / (JMAX - JMIN)
+	jfill.Size = UDim2.fromScale(jr, 1); jknob.Position = UDim2.fromScale(jr, 0.5)
+	if not jbox:IsFocused() then jbox.Text = tostring(jumpPower) end
+	paint(jumpBtn, jumpOn); paint(infBtn, infJump)
+	paint(fuelBtn, fuelOn)
+	paint(durBtn, durOn)
+	paint(planeBtn, planeGhost)
+	paint(seeBtn, seeThrough)
+end
+
+local function setSpeed(v)
+	v = tonumber(v); if not v then return end
+	speed = math.clamp(math.floor(v + 0.5), MIN, MAX); refreshUI(); save()
+end
+local function setFly(v)
+	v = tonumber(v); if not v then return end
+	flySpeed = math.clamp(math.floor(v + 0.5), FMIN, FMAX); refreshUI(); save()
+end
+local function setFov(v)
+	v = tonumber(v); if not v then return end
+	fov = math.clamp(math.floor(v + 0.5), VMIN, VMAX); refreshUI(); save()
+	if fov == 70 and workspace.CurrentCamera then workspace.CurrentCamera.FieldOfView = 70 end
+end
+local function setJump(v)
+	v = tonumber(v); if not v then return end
+	jumpPower = math.clamp(math.floor(v + 0.5), JMIN, JMAX); refreshUI(); save()
+end
+
+for _, p in ipairs(presetBtns) do
+	p[1].MouseButton1Click:Connect(function() setSpeed(p[2]) end)
+end
+toggle.MouseButton1Click:Connect(function()
+	enabled = not enabled
+	if not enabled then local h = getHum() if h then h.WalkSpeed = DEFAULT end end
+	refreshUI()
+end)
+box.FocusLost:Connect(function() setSpeed(box.Text) end)
+maxPreset.MouseButton1Click:Connect(function() setSpeed(MAX) end)
+limBox.FocusLost:Connect(function()
+	MAX = math.clamp(math.floor((tonumber(limBox.Text) or MAX) + 0.5), 50, 100000)
+	limBox.Text = tostring(MAX)
+	if speed > MAX then speed = MAX end
+	refreshUI(); save()
+end)
+fbox.FocusLost:Connect(function() setFly(fbox.Text) end)
+fovBox.FocusLost:Connect(function() setFov(fovBox.Text) end)
+
+-- ползунки (на время перетаскивания отключаем прокрутку)
+local function bindSlider(trk, hitBtn, lo, hi, setter)
+	local dragging = false
+	local function fromX(x)
+		local r = math.clamp((x - trk.AbsolutePosition.X) / trk.AbsoluteSize.X, 0, 1)
+		local top = type(hi) == "function" and hi() or hi
+		setter(lo + (top - lo) * r)
+	end
+	hitBtn.InputBegan:Connect(function(i)
+		if isPress(i) then dragging = true; scroll.ScrollingEnabled = false; fromX(i.Position.X) end
+	end)
+	UIS.InputChanged:Connect(function(i) if dragging and isMove(i) then fromX(i.Position.X) end end)
+	UIS.InputEnded:Connect(function(i)
+		if isPress(i) and dragging then dragging = false; scroll.ScrollingEnabled = true end
+	end)
+end
+bindSlider(track, hit, MIN, function() return MAX end, setSpeed)
+bindSlider(ftrack, fhit, FMIN, FMAX, setFly)
+bindSlider(fovTrack, fovHit, VMIN, VMAX, setFov)
+bindSlider(jtrack, jhit, JMIN, JMAX, setJump)
+jbox.FocusLost:Connect(function() setJump(jbox.Text) end)
+
+-- ===== прыжок: своя высота и бесконечный прыжок =====
+jumpBtn.MouseButton1Click:Connect(function()
+	jumpOn = not jumpOn
+	if not jumpOn then
+		local h = getHum()
+		if h then h.JumpPower = 50 end
+	end
+	refreshUI()
+end)
+infBtn.MouseButton1Click:Connect(function() infJump = not infJump refreshUI() end)
+UIS.JumpRequest:Connect(function()
+	if not infJump then return end
+	local h = getHum()
+	if h then h:ChangeState(Enum.HumanoidStateType.Jumping) end
+end)
+
+-- ===== ноклип =====
+-- кэш деталей персонажа: не перебираем всего персонажа каждый кадр
+local ncParts, ncChar = {}, nil
+local function ncCache(c)
+	ncParts, ncChar = {}, c
+	if not c then return end
+	for _, p in ipairs(c:GetDescendants()) do if p:IsA("BasePart") then table.insert(ncParts, p) end end
+	c.DescendantAdded:Connect(function(p) if ncChar == c and p:IsA("BasePart") then table.insert(ncParts, p) end end)
+end
+RunService.Stepped:Connect(function()
+	if not noclip then return end
+	local c = lp.Character
+	if not c then return end
+	if ncChar ~= c then ncCache(c) end
+	for _, p in ipairs(ncParts) do
+		if p.CanCollide then p.CanCollide = false end
+	end
+end)
+noclipBtn.MouseButton1Click:Connect(function() noclip = not noclip refreshUI() end)
+
+-- ===== полёт =====
+local bv, bg
+local function stopFly()
+	if bv then bv:Destroy() bv = nil end
+	if bg then bg:Destroy() bg = nil end
+	local h = getHum()
+	if h then h.PlatformStand = false end
+end
+local function startFly()
+	stopFly()
+	local hrp, h = getHRP(), getHum()
+	if not (hrp and h) then return end
+	bv = new("BodyVelocity", {MaxForce = Vector3.new(9e9, 9e9, 9e9), Velocity = Vector3.zero, Parent = hrp})
+	bg = new("BodyGyro", {MaxTorque = Vector3.new(9e9, 9e9, 9e9), P = 9e4, CFrame = hrp.CFrame, Parent = hrp})
+	h.PlatformStand = true
+end
+flyBtn.MouseButton1Click:Connect(function()
+	flying = not flying
+	if flying then startFly() else stopFly() end
+	refreshUI()
+end)
+
+RunService.RenderStepped:Connect(function()
+	local cam = workspace.CurrentCamera
+	if cam and fov ~= 70 and cam.FieldOfView ~= fov then cam.FieldOfView = fov end
+
+	if not flying or not bv or not bg then return end
+	local hrp, h = getHRP(), getHum()
+	if not (hrp and h and cam) then return end
+	local move = h.MoveDirection
+	local vel = Vector3.zero
+	if move.Magnitude > 0 then
+		local look = cam.CFrame.LookVector
+		local flat = Vector3.new(look.X, 0, look.Z)
+		local fwd = flat.Magnitude > 0 and move:Dot(flat.Unit) or 0
+		vel = move * flySpeed + Vector3.new(0, look.Y * fwd * flySpeed, 0)
+	end
+	if not UIS:GetFocusedTextBox() then
+		if UIS:IsKeyDown(Enum.KeyCode.Space) then vel += Vector3.new(0, flySpeed, 0) end
+		if UIS:IsKeyDown(Enum.KeyCode.LeftControl) then vel -= Vector3.new(0, flySpeed, 0) end
+	end
+	bv.Velocity = vel
+	bg.CFrame = CFrame.new(hrp.Position, hrp.Position + Vector3.new(cam.CFrame.LookVector.X, 0, cam.CFrame.LookVector.Z))
+end)
+
+-- ===== бессмертие (клиентское) =====
+godBtn.MouseButton1Click:Connect(function()
+	god = not god
+	local h = getHum()
+	if h then pcall(function() h:SetStateEnabled(Enum.HumanoidStateType.Dead, not god) end) end
+	refreshUI()
+end)
+
+-- ===== телепорт и спавн =====
+local spawnCF
+local function captureSpawn()
+	local c = lp.Character
+	local hrp = c and c:WaitForChild("HumanoidRootPart", 5)
+	if hrp then task.wait(0.5); spawnCF = hrp.CFrame end
+end
+task.spawn(captureSpawn)
+
+posBtn.MouseButton1Click:Connect(function()
+	local hrp = getHRP()
+	if not hrp then return end
+	local p = hrp.Position
+	tpBoxes[1].Text, tpBoxes[2].Text, tpBoxes[3].Text = tostring(math.floor(p.X + 0.5)), tostring(math.floor(p.Y + 0.5)), tostring(math.floor(p.Z + 0.5))
+end)
+tpBtn.MouseButton1Click:Connect(function()
+	local hrp = getHRP()
+	local x, y, z = tonumber(tpBoxes[1].Text), tonumber(tpBoxes[2].Text), tonumber(tpBoxes[3].Text)
+	if hrp and x and y and z then safeTP(CFrame.new(x, y, z)) end
+end)
+spawnBtn.MouseButton1Click:Connect(function()
+	local hrp = getHRP()
+	if hrp and spawnCF then safeTP(spawnCF) end
+end)
+
+-- ===== ESP: подсветка и имена игроков =====
+local espObjs = {}
+local function clearEsp(plr)
+	local o = espObjs[plr]
+	if o then o.hl:Destroy(); o.bb:Destroy(); espObjs[plr] = nil end
+end
+local function applyEsp(plr)
+	do return end -- заменено новым ESP ниже
+	if plr == lp then return end
+	clearEsp(plr)
+	local c = plr.Character
+	local head = c and c:FindFirstChild("Head")
+	if not head then return end
+	local hl = new("Highlight", {
+		Adornee = c, FillColor = Color3.fromRGB(255, 80, 80), FillTransparency = 0.7, OutlineColor = Color3.new(1, 1, 1),
+		DepthMode = Enum.HighlightDepthMode.AlwaysOnTop, Parent = gui,
+	})
+	local lab = new("TextLabel", {
+		Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, Text = plr.DisplayName, Font = Enum.Font.GothamBold,
+		TextSize = 13, TextColor3 = Color3.new(1, 1, 1), TextStrokeTransparency = 0.5,
+	})
+	local bb = new("BillboardGui", {
+		Adornee = head, Size = UDim2.fromOffset(140, 30), StudsOffset = Vector3.new(0, 2.5, 0), AlwaysOnTop = true, Parent = gui,
+	}, {lab})
+	espObjs[plr] = {hl = hl, bb = bb, lab = lab}
+end
+local function refreshEsp()
+	for plr in pairs(espObjs) do clearEsp(plr) end
+	if esp then for _, p in ipairs(Players:GetPlayers()) do applyEsp(p) end end
+end
+local function watchPlayer(plr)
+	plr.CharacterAdded:Connect(function()
+		task.wait(0.5)
+		if esp and not __trk.closed then applyEsp(plr) end
+	end)
+end
+for _, p in ipairs(Players:GetPlayers()) do if p ~= lp then watchPlayer(p) end end
+Players.PlayerAdded:Connect(watchPlayer)
+Players.PlayerRemoving:Connect(clearEsp)
+espBtn.MouseButton1Click:Connect(function()
+	esp = not esp
+	refreshEsp(); refreshUI()
+end)
+RunService.Heartbeat:Connect(function()
+	if not esp then return end
+	local hrp = getHRP()
+	if not hrp then return end
+	for plr, o in pairs(espObjs) do
+		local r = plr.Character and plr.Character:FindFirstChild("HumanoidRootPart")
+		if r then o.lab.Text = plr.DisplayName .. " · " .. math.floor((r.Position - hrp.Position).Magnitude) .. "м" end
+	end
+end)
+
+-- ===== анти-АФК =====
+lp.Idled:Connect(function()
+	if not antiAfk then return end
+	pcall(function()
+		local vu = game:GetService("VirtualUser")
+		vu:CaptureController()
+		vu:ClickButton2(Vector2.new())
+	end)
+end)
+afkBtn.MouseButton1Click:Connect(function() antiAfk = not antiAfk refreshUI() end)
+
+-- ===== перезаход =====
+rejoinBtn.MouseButton1Click:Connect(function()
+	local TS = game:GetService("TeleportService")
+	pcall(function()
+		if #Players:GetPlayers() <= 1 then
+			TS:Teleport(game.PlaceId, lp)
+		else
+			TS:TeleportToPlaceInstance(game.PlaceId, game.JobId, lp)
+		end
+	end)
+end)
+
+-- ===== бесконечное топливо (поиск значений по имени) =====
+local fuelMax = setmetatable({}, {__mode = "k"})
+local function parseKeys(text)
+	local keys = {}
+	for k in text:gmatch("[^,]+") do
+		k = k:gsub("^%s+", ""):gsub("%s+$", ""):lower()
+		if k ~= "" then table.insert(keys, k) end
+	end
+	return keys
+end
+local function isNum(o) return o:IsA("NumberValue") or o:IsA("IntValue") end
+
+local function keepValues(text, store)
+	local keys = parseKeys(text)
+	if #keys == 0 then return end
+	local function match(n)
+		n = n:lower()
+		for _, k in ipairs(keys) do if n:find(k, 1, true) then return true end end
+		return false
+	end
+	local function isMax(n) return n:lower():find("max", 1, true) ~= nil end
+
+	local roots = {lp}
+	if lp.Character then table.insert(roots, lp.Character) end
+	local h = getHum()
+	local seat = h and h.SeatPart
+	if seat then
+		local m = seat:FindFirstAncestorOfClass("Model")
+		while m and m.Parent and m.Parent:IsA("Model") do m = m.Parent end
+		if m then table.insert(roots, m) end
+	end
+
+	for _, root in ipairs(roots) do
+		local list = root:GetDescendants()
+		table.insert(list, root)
+		for _, d in ipairs(list) do
+			if d:IsDescendantOf(lp.PlayerGui) then continue end
+			if isNum(d) and match(d.Name) and not isMax(d.Name) then
+				local mx = 0
+				if d.Parent then
+					for _, s in ipairs(d.Parent:GetChildren()) do
+						if s ~= d and isNum(s) and isMax(s.Name) and match(s.Name) then mx = math.max(mx, s.Value) end
+					end
+				end
+				local rec = math.max(type(store[d]) == "number" and store[d] or 0, d.Value, mx)
+				store[d] = rec
+				if d.Value < rec then d.Value = rec end
+			end
+			for name, val in pairs(d:GetAttributes()) do
+				if type(val) == "number" and match(name) and not isMax(name) then
+					store[d] = store[d] or {}
+					if type(store[d]) == "table" then
+						local rec = math.max(store[d][name] or 0, val)
+						store[d][name] = rec
+						if val < rec then d:SetAttribute(name, rec) end
+					end
+				end
+			end
+		end
+	end
+end
+
+local durMax = setmetatable({}, {__mode = "k"})
+
+fuelBtn.MouseButton1Click:Connect(function()
+	fuelOn = not fuelOn
+	if fuelOn then for k in pairs(fuelMax) do fuelMax[k] = nil end end
+	refreshUI()
+end)
+durBtn.MouseButton1Click:Connect(function()
+	durOn = not durOn
+	if durOn then for k in pairs(durMax) do durMax[k] = nil end end
+	refreshUI()
+end)
+local keepTimer = 0
+RunService.Heartbeat:Connect(function(dt)
+	if not (fuelOn or durOn) then return end
+	keepTimer += dt
+	if keepTimer < 0.4 then return end
+	keepTimer = 0
+	if fuelOn then pcall(keepValues, fuelBox.Text, fuelMax) end
+	if durOn then pcall(keepValues, durBox.Text, durMax) end
+end)
+
+-- ===== сканер: показывает имена числовых значений рядом с тобой и в твоём самолёте =====
+scanBtn.MouseButton1Click:Connect(function()
+	local roots = {lp}
+	if lp.Character then table.insert(roots, lp.Character) end
+	local h = getHum()
+	local seat = h and h.SeatPart
+	if seat then
+		local m = seat:FindFirstAncestorOfClass("Model")
+		while m and m.Parent and m.Parent:IsA("Model") do m = m.Parent end
+		if m then table.insert(roots, m) end
+	end
+	local counts, vals, order = {}, {}, {}
+	local function add(name, v)
+		if not counts[name] then counts[name] = 0; table.insert(order, name) end
+		counts[name] += 1; vals[name] = v
+	end
+	for _, root in ipairs(roots) do
+		local list = root:GetDescendants()
+		table.insert(list, root)
+		for _, d in ipairs(list) do
+			if d:IsDescendantOf(lp.PlayerGui) then continue end
+			if isNum(d) then add(d.Name, d.Value) end
+			for n, v in pairs(d:GetAttributes()) do
+				if type(v) == "number" then add(n .. "*", v) end
+			end
+		end
+	end
+	if #order == 0 then
+		scanOut.Text = seat and "Числовых значений не найдено — возможно, игра хранит их на сервере." or "Значений не найдено. Сядь в самолёт и нажми снова."
+		return
+	end
+	local hot = {"fuel", "gas", "health", "hp", "durab", "energy", "stamina", "boost", "топлив", "прочн"}
+	local function isHot(n)
+		n = n:lower()
+		for _, k in ipairs(hot) do if n:find(k, 1, true) then return true end end
+		return false
+	end
+	table.sort(order, function(a, b)
+		local ha, hb = isHot(a), isHot(b)
+		if ha ~= hb then return ha end
+		return a < b
+	end)
+	local parts = {}
+	for i, n in ipairs(order) do
+		if i > 60 then table.insert(parts, "… ещё " .. (#order - 60)); break end
+		table.insert(parts, n .. (counts[n] > 1 and ("×" .. counts[n]) or "") .. "=" .. tostring(math.floor(vals[n] * 100) / 100))
+	end
+	local status = seat and "Самолёт найден. " or "Ты не сидишь в самолёте — покажу только данные игрока. "
+	scanOut.Text = status .. table.concat(parts, " · ") .. "\n(* — атрибут)"
+end)
+
+-- ===== самолёт сквозь препятствия (экспериментально, только на твоей стороне) =====
+local ghosted = {}
+local function flash(btn, text)
+	local orig = btn.Text
+	btn.Text = text
+	task.delay(2, function() if btn.Parent then btn.Text = orig end end)
+end
+local function planeModel()
+	local h = getHum()
+	local seat = h and h.SeatPart
+	if not seat then return nil end
+	local m = seat:FindFirstAncestorOfClass("Model")
+	while m and m.Parent and m.Parent:IsA("Model") and m.Parent:GetExtentsSize().Magnitude < 400 do
+		m = m.Parent
+	end
+	return m
+end
+local pgT = 0
+RunService.Stepped:Connect(function(_, dt)
+	if not planeGhost then return end
+	pgT = pgT + (dt or 0.016)
+	if pgT < 0.25 then return end
+	pgT = 0
+	local m = planeModel()
+	if not m then return end
+	for _, p in ipairs(m:GetDescendants()) do
+		if p:IsA("BasePart") and p.CanCollide then
+			ghosted[p] = true
+			p.CanCollide = false
+		end
+	end
+end)
+planeBtn.MouseButton1Click:Connect(function()
+	planeGhost = not planeGhost
+	if planeGhost and not planeModel() then flash(planeBtn, "Самолёт не найден") end
+	if not planeGhost then
+		for p in pairs(ghosted) do
+			if p.Parent then p.CanCollide = true end
+			ghosted[p] = nil
+		end
+	end
+	refreshUI()
+end)
+
+-- ===== прозрачный самолёт (только внешний вид, виден только тебе) =====
+local seen = {}
+local stT = 0
+RunService.RenderStepped:Connect(function(dt)
+	if not seeThrough then return end
+	stT = stT + (dt or 0.016)
+	if stT < 0.25 then return end
+	stT = 0
+	local m = planeModel()
+	if not m then return end
+	for _, p in ipairs(m:GetDescendants()) do
+		if p:IsA("BasePart") then
+			seen[p] = true
+			p.LocalTransparencyModifier = 0.7
+		end
+	end
+end)
+seeBtn.MouseButton1Click:Connect(function()
+	seeThrough = not seeThrough
+	if seeThrough and not planeModel() then flash(seeBtn, "Самолёт не найден") end
+	if not seeThrough then
+		for p in pairs(seen) do
+			if p.Parent then p.LocalTransparencyModifier = 0 end
+			seen[p] = nil
+		end
+	end
+	refreshUI()
+end)
+
+-- ===== респавн =====
+lp.CharacterAdded:Connect(function(c)
+	c:WaitForChild("HumanoidRootPart")
+	local h = c:WaitForChild("Humanoid")
+	bv, bg = nil, nil
+	task.spawn(captureSpawn)
+	if __trk.closed then return end
+	if flying then startFly() end
+	if god then pcall(function() h:SetStateEnabled(Enum.HumanoidStateType.Dead, false) end) end
+end)
+
+-- ===== окно: перетаскивание, растягивание, сворачивание, скрытие =====
+local dragWin, dragStart, startPos
+header.InputBegan:Connect(function(i)
+	if isPress(i) then dragWin, dragStart, startPos = true, i.Position, main.Position end
+end)
+local resizing, rStart, rSize
+grip.InputBegan:Connect(function(i)
+	if isPress(i) then resizing, rStart, rSize = true, i.Position, main.AbsoluteSize end
+end)
+UIS.InputChanged:Connect(function(i)
+	if not isMove(i) then return end
+	if dragWin then
+		local d = i.Position - dragStart
+		main.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + d.X, startPos.Y.Scale, startPos.Y.Offset + d.Y)
+	elseif resizing then
+		local d = i.Position - rStart
+		main.Size = UDim2.fromOffset(math.clamp(rSize.X + d.X, 340, 640), math.clamp(rSize.Y + d.Y, 350, 720))
+	end
+end)
+UIS.InputEnded:Connect(function(i)
+	if isPress(i) then dragWin, resizing = false, false end
+end)
+
+local folded, expandedSize = false, main.Size
+minBtn.MouseButton1Click:Connect(function()
+	folded = not folded
+	if folded then expandedSize = main.Size end
+	scroll.Visible = not folded
+	grip.Visible = not folded
+	main.Size = folded and UDim2.fromOffset(expandedSize.X.Offset, 36) or expandedSize
+	minBtn.Text = folded and "+" or "—"
+end)
+UIS.InputBegan:Connect(function(i, gp)
+	if not gp and i.KeyCode == Enum.KeyCode.RightShift then main.Visible = not main.Visible end
+end)
+
+-- ===== каждый кадр: скорость и бессмертие =====
+RunService.Heartbeat:Connect(function()
+	local h = getHum()
+	if not h then return end
+	local typing = UIS:GetFocusedTextBox() ~= nil
+	local touchOnly = UIS.TouchEnabled and not UIS.KeyboardEnabled
+	local sprinting = sprintOn and not typing and (
+		(not touchOnly and UIS:IsKeyDown(Enum.KeyCode.LeftShift)) or (touchOnly and h.MoveDirection.Magnitude > 0)
+	)
+	local target = enabled and speed or nil
+	if sprinting then target = (target or DEFAULT) * sprintMult end
+	if target and h.WalkSpeed ~= target then h.WalkSpeed = target end
+	if wasSprint and not sprinting and not enabled then h.WalkSpeed = DEFAULT end
+	wasSprint = sprinting
+	if jumpOn then
+		if not h.UseJumpPower then h.UseJumpPower = true end
+		if h.JumpPower ~= jumpPower then h.JumpPower = jumpPower end
+	end
+	if god then
+		if h.MaxHealth ~= math.huge then h.MaxHealth = math.huge end
+		if h.Health < h.MaxHealth then h.Health = h.MaxHealth end
+	end
+end)
+
+-- =====================================================================
+-- ===== v4: гравитация, анти-бездна, спринт, свободная камера, игроки,
+-- =====      секундомер, сохранённые позиции
+-- =====================================================================
+local function toggleBtn(p, y, text)
+	return new("TextButton", {
+		Size = UDim2.new(1, -24, 0, 32), Position = UDim2.fromOffset(12, y), Font = Enum.Font.GothamBold, TextSize = 13,
+		Text = text, TextColor3 = C.text, BackgroundColor3 = C.off, Parent = p,
+	}, {round(8)})
+end
+
+do
+-- ----- гравитация -----
+local gravOn, gravPct = false, 100
+local c10 = card("ГРАВИТАЦИЯ", 124, 10)
+local gravBtn = toggleBtn(c10, 28, "Своя гравитация")
+label(c10, "Процент от обычной", 66)
+local gbox = numBox(c10, 66, gravPct)
+local gtrack, gfill, gknob, ghit = slider(c10, 108)
+local function setGrav(v)
+	v = tonumber(v); if not v then return end
+	gravPct = math.clamp(math.floor(v + 0.5), 10, 300)
+	local r = (gravPct - 10) / 290
+	gfill.Size = UDim2.fromScale(r, 1); gknob.Position = UDim2.fromScale(r, 0.5)
+	if not gbox:IsFocused() then gbox.Text = tostring(gravPct) end
+end
+setGrav(gravPct)
+bindSlider(gtrack, ghit, 10, 300, setGrav)
+gbox.FocusLost:Connect(function() setGrav(gbox.Text) end)
+gravBtn.MouseButton1Click:Connect(function()
+	gravOn = not gravOn
+	paint(gravBtn, gravOn)
+	if not gravOn then workspace.Gravity = 196.2 end
+end)
+RunService.Heartbeat:Connect(function()
+	if gravOn then workspace.Gravity = 196.2 * gravPct / 100 end
+end)
+end
+
+do
+-- ----- движение: анти-бездна и спринт -----
+local c11 = card("ДВИЖЕНИЕ", 104, 11)
+local mvRow = row(c11, 28, 32)
+local voidBtn   = cell(mvRow, 2, "Анти-бездна", C.off)
+local sprintBtn = cell(mvRow, 2, "Спринт", C.off)
+label(c11, "Множитель спринта", 66)
+local sbox = numBox(c11, 66, sprintMult)
+sbox.FocusLost:Connect(function()
+	sprintMult = math.clamp(tonumber(sbox.Text) or sprintMult, 1, 10)
+	sbox.Text = tostring(sprintMult)
+end)
+sprintBtn.MouseButton1Click:Connect(function()
+	sprintOn = not sprintOn
+	paint(sprintBtn, sprintOn)
+end)
+voidBtn.MouseButton1Click:Connect(function()
+	voidOn = not voidOn
+	paint(voidBtn, voidOn)
+end)
+_G.SpeedMenuVoidBtn = voidBtn -- кнопка видна из других блоков (модуль «Анти-падение»)
+
+local lastSafe
+RunService.Heartbeat:Connect(function()
+	if not voidOn then return end
+	local hrp, h = getHRP(), getHum()
+	if not (hrp and h) then return end
+	if not h.SeatPart and h.FloorMaterial ~= Enum.Material.Air then lastSafe = hrp.CFrame end
+	local limit = math.max(workspace.FallenPartsDestroyHeight, -2000) + 60
+	if hrp.Position.Y < limit and lastSafe then
+		hrp.AssemblyLinearVelocity = Vector3.zero
+		safeTP(lastSafe + Vector3.new(0, 5, 0))
+	end
+end)
+end
+
+-- ----- свободная камера -----
+local c12 = card("СВОБОДНАЯ КАМЕРА", 108, 12)
+local freeBtn = toggleBtn(c12, 28, "Свободная камера")
+new("TextLabel", {
+	Size = UDim2.new(1, -24, 0, 34), Position = UDim2.fromOffset(12, 66), BackgroundTransparency = 1,
+	Text = "Джойстик / WASD — двигать, Space и Ctrl — вверх и вниз, тянуть по экрану (на ПК — правой кнопкой) — повернуть. Скорость как у полёта.",
+	Font = Enum.Font.Gotham, TextSize = 10, TextColor3 = C.sub, TextWrapped = true,
+	TextXAlignment = Enum.TextXAlignment.Left, TextYAlignment = Enum.TextYAlignment.Top, Parent = c12,
+})
+local freeOn, freePos, fyaw, fpitch, didAnchor = false, nil, 0, 0, false
+local function stopFree()
+	freeOn = false
+	local cam, hrp, h = workspace.CurrentCamera, getHRP(), getHum()
+	if hrp and didAnchor then hrp.Anchored = false end
+	didAnchor = false
+	if cam then
+		cam.CameraType = Enum.CameraType.Custom
+		if h then cam.CameraSubject = h end
+	end
+	paint(freeBtn, false)
+end
+freeBtn.MouseButton1Click:Connect(function()
+	if freeOn then stopFree() return end
+	local cam, hrp, h = workspace.CurrentCamera, getHRP(), getHum()
+	if not (cam and hrp and h) then return end
+	freeOn = true
+	paint(freeBtn, true)
+	if not h.SeatPart then hrp.Anchored = true; didAnchor = true end
+	freePos = cam.CFrame.Position
+	local rx, ry = cam.CFrame:ToOrientation()
+	fpitch, fyaw = rx, ry
+	cam.CameraType = Enum.CameraType.Scriptable
+end)
+RunService.RenderStepped:Connect(function(dt)
+	if not freeOn then return end
+	local cam, h = workspace.CurrentCamera, getHum()
+	if not (cam and h) then return end
+	local cf = CFrame.fromOrientation(fpitch, fyaw, 0)
+	local move = h.MoveDirection
+	local vel = Vector3.zero
+	if move.Magnitude > 0 then
+		local look = cf.LookVector
+		local flat = Vector3.new(look.X, 0, look.Z)
+		local fwd = flat.Magnitude > 0 and move:Dot(flat.Unit) or 0
+		vel = move * flySpeed + Vector3.new(0, look.Y * fwd * flySpeed, 0)
+	end
+	if not UIS:GetFocusedTextBox() then
+		if UIS:IsKeyDown(Enum.KeyCode.Space) then vel += Vector3.new(0, flySpeed, 0) end
+		if UIS:IsKeyDown(Enum.KeyCode.LeftControl) then vel -= Vector3.new(0, flySpeed, 0) end
+	end
+	freePos += vel * dt
+	cam.CFrame = CFrame.new(freePos) * cf
+end)
+UIS.InputChanged:Connect(function(i, gp)
+	if not freeOn or gp then return end
+	local rotate = (i.UserInputType == Enum.UserInputType.MouseMovement and UIS:IsMouseButtonPressed(Enum.UserInputType.MouseButton2))
+		or i.UserInputType == Enum.UserInputType.Touch
+	if rotate then
+		fyaw -= i.Delta.X * 0.005
+		fpitch = math.clamp(fpitch - i.Delta.Y * 0.005, -1.5, 1.5)
+	end
+end)
+lp.CharacterAdded:Connect(function() if freeOn then stopFree() end end)
+
+do
+-- ----- список игроков (поиск, расстояние, телепорт, наблюдение) -----
+local c13 = card("ИГРОКИ (👁 — следить камерой, имя — телепорт)", 262, 13)
+local pSearch = new("TextBox", {
+	Size = UDim2.new(1, -24, 0, 28), Position = UDim2.fromOffset(12, 28), Text = "", PlaceholderText = "🔍 поиск игрока…", ClearTextOnFocus = false,
+	Font = Enum.Font.Gotham, TextSize = 13, TextColor3 = C.text, PlaceholderColor3 = Color3.fromRGB(120, 126, 160), BackgroundColor3 = C.field, Parent = c13,
+}, {round(6)})
+local plist = new("ScrollingFrame", {
+	Size = UDim2.new(1, -24, 0, 170), Position = UDim2.fromOffset(12, 62), BackgroundColor3 = C.field, BorderSizePixel = 0,
+	ScrollBarThickness = 3, ScrollBarImageColor3 = C.accent, CanvasSize = UDim2.new(), AutomaticCanvasSize = Enum.AutomaticSize.Y, Parent = c13,
+}, {
+	round(6),
+	new("UIListLayout", {Padding = UDim.new(0, 4)}),
+	new("UIPadding", {PaddingTop = UDim.new(0, 4), PaddingBottom = UDim.new(0, 4), PaddingLeft = UDim.new(0, 4), PaddingRight = UDim.new(0, 6)}),
+})
+local pInfo = new("TextLabel", {
+	Size = UDim2.new(1, -24, 0, 22), Position = UDim2.fromOffset(12, 236), BackgroundTransparency = 1, Text = "",
+	Font = Enum.Font.Gotham, TextSize = 11, TextColor3 = C.sub, TextXAlignment = Enum.TextXAlignment.Left, Parent = c13,
+})
+local watching = nil
+local function stopWatch()
+	watching = nil
+	pcall(function()
+		local cam, h = workspace.CurrentCamera, getHum()
+		if cam and h then cam.CameraSubject = h end
+	end)
+end
+local pRows = {}
+local function rebuildPlayers()
+	for _, ch in ipairs(plist:GetChildren()) do
+		if ch:IsA("Frame") then ch:Destroy() end
+	end
+	pRows = {}
+	local q = string.lower(pSearch.Text or "")
+	local n = 0
+	for _, p in ipairs(Players:GetPlayers()) do
+		if p ~= lp then
+			n = n + 1
+			local hit = q == "" or string.find(string.lower(p.DisplayName), q, 1, true) or string.find(string.lower(p.Name), q, 1, true)
+			if hit then
+				local fr = new("Frame", {Size = UDim2.new(1, 0, 0, 28), BackgroundTransparency = 1, Parent = plist})
+				local b = new("TextButton", {
+					Size = UDim2.new(1, -34, 1, 0), Text = p.DisplayName .. "  (@" .. p.Name .. ")", Font = Enum.Font.Gotham, TextSize = 12,
+					TextColor3 = C.text, BackgroundColor3 = C.btn, TextTruncate = Enum.TextTruncate.AtEnd, Parent = fr,
+				}, {round(6)})
+				local eye = new("TextButton", {
+					Size = UDim2.fromOffset(28, 28), Position = UDim2.new(1, -28, 0, 0), Text = "👁", Font = Enum.Font.GothamBold, TextSize = 14,
+					TextColor3 = C.text, BackgroundColor3 = C.btn, Parent = fr,
+				}, {round(6)})
+				b.MouseButton1Click:Connect(function()
+					local theirs = p.Character and p.Character:FindFirstChild("HumanoidRootPart")
+					if theirs then safeTP(theirs.CFrame + Vector3.new(0, 4, 0)) end
+				end)
+				eye.MouseButton1Click:Connect(function()
+					if watching == p then stopWatch() return end
+					local h = p.Character and p.Character:FindFirstChildOfClass("Humanoid")
+					local cam = workspace.CurrentCamera
+					if h and cam then watching = p; cam.CameraSubject = h end
+				end)
+				pRows[p] = b
+			end
+		end
+	end
+	pInfo.Text = "На сервере: " .. (#Players:GetPlayers()) .. " игроков"
+end
+rebuildPlayers()
+pSearch:GetPropertyChangedSignal("Text"):Connect(rebuildPlayers)
+Players.PlayerAdded:Connect(function() task.wait(0.2) if not __trk.closed then pcall(rebuildPlayers) end end)
+Players.PlayerRemoving:Connect(function(p) if __trk.closed then return end if watching == p then stopWatch() end task.defer(function() pcall(rebuildPlayers) end) end)
+lp.CharacterAdded:Connect(function() watching = nil end)
+-- расстояние до каждого игрока на кнопке — раз в секунду
+local pAlive = true
+table.insert(_G.SpeedMenuCleanup, function() pAlive = false end)
+task.spawn(function()
+	while pAlive do
+		task.wait(1)
+		local mine = getHRP()
+		for p, b in pairs(pRows) do
+			pcall(function()
+				if b.Parent then
+					local t = p.Character and p.Character:FindFirstChild("HumanoidRootPart")
+					local d = (mine and t) and math.floor((mine.Position - t.Position).Magnitude) or nil
+					b.Text = p.DisplayName .. "  (@" .. p.Name .. ")" .. (d and ("  · " .. d .. " м") or "")
+				end
+			end)
+		end
+	end
+end)
+table.insert(_G.SpeedMenuCleanup, stopWatch)
+end
+
+do
+-- ----- секундомер и дистанция -----
+local c14 = card("СЕКУНДОМЕР И ДИСТАНЦИЯ", 108, 14)
+local swLabel = new("TextLabel", {
+	Size = UDim2.new(1, -24, 0, 28), Position = UDim2.fromOffset(12, 26), BackgroundTransparency = 1, Text = "00:00.0  ·  0 м",
+	Font = Enum.Font.GothamBold, TextSize = 16, TextColor3 = C.text, TextXAlignment = Enum.TextXAlignment.Left, Parent = c14,
+})
+local swRow = row(c14, 62, 34)
+local swStart = cell(swRow, 2, "Старт", C.on)
+local swReset = cell(swRow, 2, "Сброс")
+local swRun, swTime, swDist, swLast = false, 0, 0, nil
+local function swRefresh()
+	local m = math.floor(swTime / 60)
+	local s = swTime - m * 60
+	swLabel.Text = string.format("%02d:%04.1f  ·  %d м", m, s, math.floor(swDist))
+	swStart.Text = swRun and "Стоп" or "Старт"
+	swStart.BackgroundColor3 = swRun and C.danger or C.on
+end
+swStart.MouseButton1Click:Connect(function()
+	swRun = not swRun
+	swLast = nil
+	swRefresh()
+end)
+swReset.MouseButton1Click:Connect(function()
+	swTime, swDist, swLast = 0, 0, nil
+	swRefresh()
+end)
+RunService.Heartbeat:Connect(function(dt)
+	if not swRun then return end
+	swTime += dt
+	local hrp = getHRP()
+	if hrp then
+		local p = hrp.Position
+		if swLast then
+			local d = (p - swLast).Magnitude
+			if d < 150 then swDist += d end -- большие скачки (телепорт) не считаем
+		end
+		swLast = p
+	end
+	swRefresh()
+end)
+end
+
+do
+-- ----- сохранённые позиции -----
+local c15 = card("СОХРАНЁННЫЕ ПОЗИЦИИ", 108, 15)
+local slots = {}
+local saveRow = row(c15, 28, 32)
+local goRow = row(c15, 66, 32)
+for i = 1, 3 do
+	local sb = cell(saveRow, 3, "Сохр. " .. i)
+	local gb = cell(goRow, 3, "ТП " .. i, C.accent)
+	sb.MouseButton1Click:Connect(function()
+		local hrp = getHRP()
+		if hrp then slots[i] = hrp.CFrame; flash(sb, "Сохранено ✓") end
+	end)
+	gb.MouseButton1Click:Connect(function()
+		local hrp = getHRP()
+		if not slots[i] then flash(gb, "Пусто") return end
+		if hrp then safeTP(slots[i]) end
+	end)
+end
+end
+
+-- ===== АИМ (наведение на игроков) =====
+-- обёрнут в функцию, чтобы не упереться в лимит локальных переменных основного скрипта
+xpcall(function() --[[аим и бот]]
+	local AIM_FILE = "SpeedMenuAim2.json"
+	local PARTS = {"Голова", "Торс", "Авто"}
+	local PRIOS = {"Прицел", "Дистанц.", "Здоровье"}
+	local KEYS  = {"ПКМ", "ЛКМ", "E", "Q", "Shift"}
+
+	local aimOn, teamCheck, wallCheck = false, true, true
+	local friendCheck, sticky, predOn, showInd, crossOn = false, false, false, true, true
+	local allMode = true
+	local queueOn = true -- НОВОЕ: цели по очереди
+	local ballistic, dropOn, autoPing = true, false, true -- точность: расчёт упреждения, падение пули, пинг
+	local teamGames = {}
+	local FORCE_TEAM = {"underground war", "подземная война", "подземн"}
+	__trk.forceTeam = false
+	task.spawn(function()
+		local ok, info = pcall(function() return game:GetService("MarketplaceService"):GetProductInfo(game.PlaceId) end)
+		local name = (ok and type(info) == "table" and string.lower(tostring(info.Name or ""))) or ""
+		for _, k in ipairs(FORCE_TEAM) do
+			if string.find(name, k, 1, true) then
+				__trk.forceTeam = true
+				pcall(function() _G.SpeedMenuToast("⛏ Подземная война: аим только по противникам") end)
+				if __trk.uwAuto then pcall(__trk.uwAuto) end
+				break
+			end
+		end
+	end)
+	local autoFire, skipFF, bulletSpeed = false, true, 0
+	local circMode, aimLocked = 1, false
+	local aimFov, aimSmooth, aimDist, predMs = 150, 1, 1000, 100
+	local partI, prioI, keyI = 1, 1, 1
+	local wlText = ""
+	local stickyChar
+
+	-- ----- загрузка настроек -----
+	local function num(v, lo, hi, def) return math.clamp(tonumber(v) or def, lo, hi) end
+	if canSave then
+		local ok, d = pcall(function() return HttpService:JSONDecode(readfile(AIM_FILE)) end)
+		if ok and type(d) == "table" then
+			if type(d.teamCheck) == "boolean" then teamCheck = d.teamCheck end
+			if type(d.wallCheck) == "boolean" then wallCheck = d.wallCheck end
+			if type(d.friendCheck) == "boolean" then friendCheck = d.friendCheck end
+			if type(d.sticky) == "boolean" then sticky = d.sticky end
+			if type(d.predOn) == "boolean" then predOn = d.predOn end
+			if type(d.showInd) == "boolean" then showInd = d.showInd end
+			if type(d.crossOn) == "boolean" then crossOn = d.crossOn end
+			if type(d.allMode) == "boolean" then allMode = d.allMode end
+			if type(d.queueOn) == "boolean" then queueOn = d.queueOn end
+			if type(d.ballistic) == "boolean" then ballistic = d.ballistic end
+			if type(d.dropOn) == "boolean" then dropOn = d.dropOn end
+			if type(d.autoPing) == "boolean" then autoPing = d.autoPing end
+			if type(d.teamGames) == "table" then teamGames = d.teamGames end
+			if type(d.autoFire) == "boolean" then autoFire = d.autoFire end
+			if type(d.skipFF) == "boolean" then skipFF = d.skipFF end
+			bulletSpeed = num(d.bulletSpeed, 0, 5000, 0)
+			circMode = num(d.circMode, 1, 3, 1)
+			aimFov = num(d.aimFov, 20, 600, aimFov)
+			aimSmooth = num(d.aimSmooth, 1, 30, aimSmooth)
+			aimDist = num(d.aimDist, 50, 5000, aimDist)
+			predMs = num(d.predMs, 0, 500, predMs)
+			partI = num(d.partI, 1, #PARTS, 1)
+			prioI = num(d.prioI, 1, #PRIOS, 1)
+			keyI = num(d.keyI, 1, #KEYS, 1)
+			if type(d.wl) == "string" then wlText = d.wl end
+		end
+	end
+	local queued = false
+	local function saveAim()
+		if not canSave or queued then return end
+		queued = true
+		task.delay(1, function()
+			queued = false
+			pcall(function()
+				writefile(AIM_FILE, HttpService:JSONEncode({
+					teamCheck = teamCheck, wallCheck = wallCheck, friendCheck = friendCheck, sticky = sticky,
+					predOn = predOn, showInd = showInd, crossOn = crossOn, allMode = allMode, queueOn = queueOn,
+					ballistic = ballistic, dropOn = dropOn, autoPing = autoPing,
+					teamGames = teamGames, autoFire = autoFire, skipFF = skipFF, bulletSpeed = bulletSpeed,
+					circMode = circMode, aimFov = aimFov, aimSmooth = aimSmooth, aimDist = aimDist,
+					predMs = predMs, partI = partI, prioI = prioI, keyI = keyI, wl = wlText,
+				}))
+			end)
+		end)
+	end
+
+	-- ----- интерфейс -----
+	local c16 = card("АИМ", 700, 16)
+	local aimBtn = toggleBtn(c16, 28, "Аим (RightAlt — вкл/выкл)")
+	local r1 = row(c16, 66, 32)
+	local teamBtn = cell(r1, 2, "Не в команду", C.on)
+	local wallBtn = cell(r1, 2, "Не сквозь стены", C.on)
+	local r2 = row(c16, 104, 32)
+	local friendBtn = cell(r2, 3, "Не друзей", C.off)
+	local stickyBtn = cell(r2, 3, "Липкая цель", C.off)
+	local predBtn   = cell(r2, 3, "Упреждение", C.off)
+	local r3 = row(c16, 142, 32)
+	local partBtn = cell(r3, 3, "")
+	local prioBtn = cell(r3, 3, "")
+	local keyBtn  = cell(r3, 3, "")
+	for _, b in ipairs({partBtn, prioBtn, keyBtn, friendBtn, stickyBtn, predBtn}) do b.TextSize = 11 end
+	local r5 = row(c16, 388, 32)
+	local gameBtn = cell(r5, 1, "", C.off)
+	gameBtn.TextSize = 11
+	local r6 = row(c16, 426, 32)
+	local autoBtn = cell(r6, 2, "Автострельба", C.off)
+	local ffBtn = cell(r6, 2, "Не в защиту (FF)", C.on)
+	autoBtn.TextSize = 11; ffBtn.TextSize = 11
+	label(c16, "Скорость пули", 464)
+	local bulletB = numBox(c16, 464, bulletSpeed)
+	local r7 = row(c16, 502, 32)
+	local colBtn = cell(r7, 1, "")
+	colBtn.TextSize = 11
+	local r8 = row(c16, 540, 32) -- НОВОЕ
+	local queueBtn = cell(r8, 1, "", C.on)
+	queueBtn.TextSize = 11
+	local r9 = row(c16, 578, 32) -- ТОЧНОСТЬ
+	local ballBtn = cell(r9, 3, "Баллистика", C.on)
+	local dropBtn = cell(r9, 3, "Падение пули", C.off)
+	local pingBtn = cell(r9, 3, "Авто-пинг", C.on)
+	ballBtn.TextSize = 11; dropBtn.TextSize = 11; pingBtn.TextSize = 11
+	local r4 = row(c16, 180, 32)
+	local indBtn = cell(r4, 3, "Индикатор", C.on)
+	local crossBtn = cell(r4, 3, "Прицел", C.on)
+	local allBtn = cell(r4, 3, "Все цели", C.on)
+	indBtn.TextSize = 11; crossBtn.TextSize = 11; allBtn.TextSize = 11
+
+	label(c16, "Радиус (px)", 218)
+	local fovB = numBox(c16, 218, aimFov)
+	label(c16, "Плавность (1 = мгновенно)", 252)
+	local smB = numBox(c16, 252, aimSmooth)
+	label(c16, "Макс. дистанция", 286)
+	local distB = numBox(c16, 286, aimDist)
+	label(c16, "Упреждение (мс)", 320)
+	local predB = numBox(c16, 320, predMs)
+
+	local wlBox = new("TextBox", {
+		Size = UDim2.new(1, -24, 0, 26), Position = UDim2.fromOffset(12, 356), Text = wlText,
+		PlaceholderText = "белый список ников через запятую", ClearTextOnFocus = false, Font = Enum.Font.Gotham, TextSize = 12,
+		TextColor3 = C.text, PlaceholderColor3 = Color3.fromRGB(120, 126, 160), BackgroundColor3 = C.field, Parent = c16,
+	}, {round(6)})
+	new("TextLabel", {
+		Size = UDim2.new(1, -24, 0, 56), Position = UDim2.fromOffset(12, 618), BackgroundTransparency = 1,
+		Text = "Точность: Баллистика считает точку перехвата с учётом скорости пули (задай её выше, 0 = мгновенная), Падение пули добавляет поправку на гравитацию, Авто-пинг компенсирует задержку. ПК: держи выбранную кнопку. Телефон: аим работает всегда, пока включён. По очереди: аим держит одну цель, пока она не умрёт или не пропадёт, потом берёт следующую (порядок — по приоритету). Все цели: игроки и NPC, без фильтров. Скорость пули 0 = мгновенная.",
+		Font = Enum.Font.Gotham, TextSize = 10, TextColor3 = C.sub, TextWrapped = true,
+		TextXAlignment = Enum.TextXAlignment.Left, TextYAlignment = Enum.TextYAlignment.Top, Parent = c16,
+	})
+
+	-- круг радиуса, линия и подпись цели
+	local circGui = new("ScreenGui", {Name = "AimCircle", ResetOnSpawn = false, IgnoreGuiInset = true, Parent = gui.Parent or parent})
+	local circle = new("Frame", {
+		AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5),
+		Size = UDim2.fromOffset(aimFov * 2, aimFov * 2), BackgroundTransparency = 1, Visible = false, Parent = circGui,
+	}, {new("UICorner", {CornerRadius = UDim.new(1, 0)}), new("UIStroke", {Color = Color3.new(1, 1, 1), Thickness = 1.5, Transparency = 0.3})})
+	local line = new("Frame", {
+		AnchorPoint = Vector2.new(0.5, 0.5), BackgroundColor3 = Color3.fromRGB(255, 80, 80), BorderSizePixel = 0,
+		Size = UDim2.fromOffset(0, 2), Visible = false, Parent = circGui,
+	})
+	local tag = new("TextLabel", {
+		AnchorPoint = Vector2.new(0.5, 0), BackgroundTransparency = 1, Size = UDim2.fromOffset(180, 16),
+		Font = Enum.Font.GothamBold, TextSize = 12, TextColor3 = Color3.new(1, 1, 1), TextStrokeTransparency = 0.4,
+		Visible = false, Parent = circGui,
+	})
+	local function hideInd() line.Visible = false; tag.Visible = false end
+
+	-- прицел строго по центру экрана
+	local cross = new("Frame", {
+		AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5),
+		Size = UDim2.fromOffset(24, 24), BackgroundTransparency = 1, Visible = crossOn, Parent = circGui,
+	})
+	local function crossPart(w, h)
+		return new("Frame", {
+			AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5), Size = UDim2.fromOffset(w, h),
+			BackgroundColor3 = Color3.fromRGB(255, 60, 60), BorderSizePixel = 0, Parent = cross,
+		}, {new("UIStroke", {Color = Color3.new(0, 0, 0), Thickness = 1})})
+	end
+	crossPart(24, 2); crossPart(2, 24)
+	new("Frame", {
+		AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5), Size = UDim2.fromOffset(6, 6),
+		BackgroundTransparency = 1, Parent = cross,
+	}, {new("UICorner", {CornerRadius = UDim.new(1, 0)}), new("UIStroke", {Color = Color3.new(1, 1, 1), Thickness = 1.5})})
+
+	local queueChar, queueLost, queueGap
+	local function refresh()
+		paint(aimBtn, aimOn); paint(teamBtn, teamCheck); paint(wallBtn, wallCheck)
+		paint(friendBtn, friendCheck); paint(stickyBtn, sticky); paint(predBtn, predOn); paint(indBtn, showInd); paint(crossBtn, crossOn); paint(allBtn, allMode)
+		local here = teamGames[tostring(game.PlaceId)] == true
+		paint(gameBtn, here)
+		gameBtn.Text = here and "В этой игре: не целиться в тиммейтов ✓" or "В этой игре: целиться во всех"
+		paint(autoBtn, autoFire); paint(ffBtn, skipFF)
+		paint(queueBtn, queueOn)
+		paint(ballBtn, ballistic); paint(dropBtn, dropOn); paint(pingBtn, autoPing)
+		queueBtn.Text = queueOn and "Цели по очереди: ВКЛ" or "Цели по очереди: ВЫКЛ"
+		colBtn.Text = "Цвет круга: " .. ({"белый", "радуга", "красный при захвате"})[circMode]
+		paint(colBtn, circMode ~= 1)
+		partBtn.Text = "Цель: " .. PARTS[partI]
+		prioBtn.Text = "Приор.: " .. PRIOS[prioI]
+		keyBtn.Text = "Кнопка: " .. KEYS[keyI]
+	end
+	local function setAim(v)
+		aimOn = v
+		circle.Visible = v
+		if not v then stickyChar = nil; queueChar = nil; hideInd() end
+		refresh()
+	end
+
+	aimBtn.MouseButton1Click:Connect(function() setAim(not aimOn) end)
+	teamBtn.MouseButton1Click:Connect(function() teamCheck = not teamCheck refresh() saveAim() end)
+	wallBtn.MouseButton1Click:Connect(function() wallCheck = not wallCheck refresh() saveAim() end)
+	friendBtn.MouseButton1Click:Connect(function() friendCheck = not friendCheck refresh() saveAim() end)
+	stickyBtn.MouseButton1Click:Connect(function() sticky = not sticky stickyChar = nil refresh() saveAim() end)
+	predBtn.MouseButton1Click:Connect(function() predOn = not predOn refresh() saveAim() end)
+	indBtn.MouseButton1Click:Connect(function() showInd = not showInd if not showInd then hideInd() end refresh() saveAim() end)
+	allBtn.MouseButton1Click:Connect(function() allMode = not allMode stickyChar = nil queueChar = nil refresh() saveAim() end)
+	queueBtn.MouseButton1Click:Connect(function() queueOn = not queueOn queueChar = nil queueLost = nil refresh() saveAim() end)
+	ballBtn.MouseButton1Click:Connect(function() ballistic = not ballistic refresh() saveAim() end)
+	dropBtn.MouseButton1Click:Connect(function() dropOn = not dropOn refresh() saveAim() end)
+	pingBtn.MouseButton1Click:Connect(function() autoPing = not autoPing refresh() saveAim() end)
+	crossBtn.MouseButton1Click:Connect(function() crossOn = not crossOn cross.Visible = crossOn refresh() saveAim() end)
+	colBtn.MouseButton1Click:Connect(function() circMode = circMode % 3 + 1 refresh() saveAim() end)
+	autoBtn.MouseButton1Click:Connect(function() autoFire = not autoFire refresh() saveAim() end)
+	ffBtn.MouseButton1Click:Connect(function() skipFF = not skipFF refresh() saveAim() end)
+	bulletB.FocusLost:Connect(function() bulletSpeed = num(bulletB.Text, 0, 5000, bulletSpeed) bulletB.Text = tostring(bulletSpeed) saveAim() end)
+	gameBtn.MouseButton1Click:Connect(function()
+		local k = tostring(game.PlaceId)
+		teamGames[k] = (not teamGames[k]) or nil
+		stickyChar = nil; queueChar = nil
+		refresh() saveAim()
+	end)
+	partBtn.MouseButton1Click:Connect(function() partI = partI % #PARTS + 1 refresh() saveAim() end)
+
+	-- ===== АИМ — ПОДЗЕМНАЯ ВОЙНА: только по противникам =====
+	xpcall(function() --[[подземная война]]
+		local cu = card("АИМ — ПОДЗЕМНАЯ ВОЙНА (только противники)", 352, 41)
+		local info = new("TextLabel", {
+			Size = UDim2.new(1, -24, 0, 40), Position = UDim2.fromOffset(12, 28), BackgroundTransparency = 1, TextWrapped = true, Text = "",
+			Font = Enum.Font.GothamBold, TextSize = 12, TextColor3 = C.text, TextXAlignment = Enum.TextXAlignment.Left, TextYAlignment = Enum.TextYAlignment.Top, Parent = cu,
+		})
+		local u1 = row(cu, 72, 34)
+		local u2 = row(cu, 112, 34)
+		local u3 = row(cu, 152, 34)
+		local uwBtn = cell(u1, 1, "⛏ Аим только по врагам: выкл", C.btn)
+		local hlBtn = cell(u2, 1, "🟢 свои / 🔴 враги — подсветка: выкл", C.btn)
+		local fixBtn = cell(u3, 1, "🔄 Обновить команды", C.btn)
+		for _, b in ipairs({uwBtn, hlBtn, fixBtn}) do b.TextSize = 11 end
+
+		-- ---- калибровка: куда именно наводится аим ----
+		local CAL = "SpeedMenu_aimcal.json"
+		local pid = tostring(game.PlaceId)
+		local cal = {}
+		pcall(function() cal = HttpService:JSONDecode(readfile(CAL)) end)
+		if type(cal) ~= "table" then cal = {} end
+		__trk.aimOffY = tonumber(cal[pid]) or 0
+		local function saveCal() cal[pid] = __trk.aimOffY; if canSave then pcall(function() writefile(CAL, HttpService:JSONEncode(cal)) end) end end
+		local u4 = row(cu, 192, 34)
+		local u5 = row(cu, 232, 34)
+		local u6 = row(cu, 272, 34)
+		local u7 = row(cu, 312, 34)
+		local headB = cell(u7, 2, "", C.btn)
+		local fireB = cell(u7, 2, "", C.btn)
+		headB.TextSize = 11; fireB.TextSize = 11
+		local function showHead()
+			local on = partI == 1
+			__trk.headOnly = on
+			headB.Text = "🎯 Только в голову: " .. (on and "вкл" or "выкл"); paint(headB, on)
+			fireB.Text = "🔫 Авто-выстрел: " .. (autoFire and "вкл" or "выкл"); paint(fireB, autoFire)
+		end
+		headB.MouseButton1Click:Connect(function()
+			partI = (partI == 1) and 3 or 1
+			stickyChar = nil; queueChar = nil
+			showHead(); refresh(); saveAim()
+		end)
+		fireB.MouseButton1Click:Connect(function() autoFire = not autoFire; showHead(); refresh(); saveAim() end)
+		__trk.uwHead = function() partI = 1; showHead(); refresh(); saveAim() end
+		showHead()
+		local dotBtn = cell(u4, 1, "🔴 Показать точку наведения: выкл", C.btn)
+		local downB = cell(u5, 3, "⬇ Ниже", C.btn)
+		local offL = cell(u5, 3, "", C.off)
+		local upB = cell(u5, 3, "⬆ Выше", C.btn)
+		local predB2 = cell(u6, 2, "", C.btn)
+		local resetB = cell(u6, 2, "↺ Сбросить сдвиг", C.btn)
+		offL.AutoButtonColor = false
+		for _, b in ipairs({dotBtn, downB, offL, upB, predB2, resetB}) do b.TextSize = 11 end
+		local function showOff() offL.Text = string.format("Сдвиг: %+.1f", __trk.aimOffY) end
+		local function showPred() predB2.Text = "Упреждение: " .. (predOn and "вкл" or "выкл"); paint(predB2, predOn) end
+		showOff(); showPred()
+		downB.MouseButton1Click:Connect(function() __trk.aimOffY = math.max(-4, __trk.aimOffY - 0.25); showOff(); saveCal() end)
+		upB.MouseButton1Click:Connect(function() __trk.aimOffY = math.min(4, __trk.aimOffY + 0.25); showOff(); saveCal() end)
+		resetB.MouseButton1Click:Connect(function() __trk.aimOffY = 0; showOff(); saveCal() end)
+		predB2.MouseButton1Click:Connect(function() predOn = not predOn; showPred(); refresh(); saveAim() end)
+		local dot, dotOn = nil, false
+		dotBtn.MouseButton1Click:Connect(function()
+			dotOn = not dotOn; paint(dotBtn, dotOn)
+			dotBtn.Text = "🔴 Показать точку наведения: " .. (dotOn and "вкл" or "выкл")
+			if dotOn and not dot then
+				dot = Instance.new("Part")
+				dot.Name = "SpeedMenuAimDot"; dot.Anchored = true; dot.CanCollide = false; dot.CanQuery = false; dot.CanTouch = false
+				dot.Shape = Enum.PartType.Ball; dot.Size = Vector3.new(0.45, 0.45, 0.45); dot.Material = Enum.Material.Neon
+				dot.Color = Color3.fromRGB(255, 40, 40); dot.Transparency = 1
+				local bb = Instance.new("BillboardGui"); bb.Size = UDim2.fromOffset(10, 10); bb.AlwaysOnTop = true; bb.Parent = dot
+				local f = Instance.new("Frame"); f.Size = UDim2.fromScale(1, 1); f.BackgroundColor3 = Color3.fromRGB(255, 40, 40); f.BorderSizePixel = 0; f.Parent = bb
+				local c = Instance.new("UICorner"); c.CornerRadius = UDim.new(1, 0); c.Parent = f
+				dot.Parent = workspace.CurrentCamera
+			elseif not dotOn and dot then
+				pcall(function() dot:Destroy() end); dot = nil
+			end
+		end)
+		RunService.RenderStepped:Connect(function()
+			if dot then
+				local p = __trk.lastAim
+				local bb = dot:FindFirstChildOfClass("BillboardGui")
+				if p and aimOn then dot.Position = p; if bb then bb.Enabled = true end
+				elseif bb then bb.Enabled = false end
+			end
+		end)
+		table.insert(_G.SpeedMenuCleanup, function() pcall(function() if dot then dot:Destroy() end end) end)
+		local uwOn, hlOn = false, false
+		local marks = {}
+		local function clearMarks() for p, h in pairs(marks) do pcall(function() h:Destroy() end) marks[p] = nil end end
+		local function setUW(on)
+			uwOn = on
+			__trk.forceTeam = on or __trk.forceTeam
+			if on then
+				teamCheck = true
+				teamGames[tostring(game.PlaceId)] = true
+				stickyChar = nil; queueChar = nil
+				partI = 1
+				if __trk.uwHead then pcall(__trk.uwHead) end
+			end
+			uwBtn.Text = "⛏ Аим только по врагам: " .. (on and "вкл" or "выкл"); paint(uwBtn, on)
+			refresh(); saveAim()
+		end
+		__trk.uwAuto = function() if not uwOn then setUW(true) end end
+		if teamGames[tostring(game.PlaceId)] then uwOn = true; uwBtn.Text = "⛏ Аим только по врагам: вкл"; paint(uwBtn, true) end
+		uwBtn.MouseButton1Click:Connect(function()
+			if uwOn then
+				uwOn = false; __trk.forceTeam = false
+				teamGames[tostring(game.PlaceId)] = nil
+				uwBtn.Text = "⛏ Аим только по врагам: выкл"; paint(uwBtn, false)
+				refresh(); saveAim()
+			else
+				setUW(true)
+				pcall(function() _G.SpeedMenuToast("Аим будет наводиться только на противников") end)
+			end
+		end)
+		hlBtn.MouseButton1Click:Connect(function()
+			hlOn = not hlOn
+			hlBtn.Text = "🟢 свои / 🔴 враги — подсветка: " .. (hlOn and "вкл" or "выкл"); paint(hlBtn, hlOn)
+			if not hlOn then clearMarks() end
+		end)
+		fixBtn.MouseButton1Click:Connect(function()
+			clearMarks(); stickyChar = nil; queueChar = nil
+			pcall(function() _G.SpeedMenuToast("Команды пересчитаны") end)
+		end)
+		local uT = 0
+		RunService.Heartbeat:Connect(function(dt)
+			uT = uT + dt
+			if uT < 1 then return end
+			uT = 0
+			local mates, foes = 0, 0
+			for _, p in ipairs(Players:GetPlayers()) do
+				if p ~= lp then
+					local mate = __trk.sameTeam and __trk.sameTeam(p) or false
+					if mate then mates = mates + 1 else foes = foes + 1 end
+					if hlOn and p.Character then
+						local h = marks[p]
+						if not h or not h.Parent or h.Adornee ~= p.Character then
+							pcall(function() if h then h:Destroy() end end)
+							h = Instance.new("Highlight")
+							h.FillTransparency = 0.6; h.OutlineTransparency = 0; h.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+							h.Adornee = p.Character; h.Parent = workspace.CurrentCamera
+							marks[p] = h
+						end
+						local col = mate and Color3.fromRGB(70, 220, 110) or Color3.fromRGB(255, 70, 70)
+						h.FillColor = col; h.OutlineColor = col
+					end
+				end
+			end
+			for p, h in pairs(marks) do if not p.Parent then pcall(function() h:Destroy() end) marks[p] = nil end end
+			local myTeam = (lp.Team and lp.Team.Name) or "не определена"
+			info.Text = "Твоя команда: " .. myTeam .. "\n🟢 тиммейтов: " .. mates .. "   🔴 противников: " .. foes
+			info.TextColor3 = (lp.Team and lp.Team.TeamColor.Color) or C.text
+		end)
+		table.insert(_G.SpeedMenuCleanup, function() hlOn = false; clearMarks() end)
+	end, function(e) __trk.report("подземная война", e) end)
+
+	-- ===== АИМ — АВТОНАВОДКА БЕЗ КРУГА: ближайший противник, мгновенный точный захват =====
+	xpcall(function() --[[автонаводка]]
+		local ca = card("АИМ — АВТОНАВОДКА БЕЗ КРУГА", 150, 39)
+		local a1 = row(ca, 30, 40)
+		local aBtn = cell(a1, 1, "", C.btn)
+		aBtn.TextSize = 13
+		local a2 = row(ca, 76, 32)
+		local aPrio = cell(a2, 2, "", C.btn)
+		local aBehind = cell(a2, 2, "", C.btn)
+		aPrio.TextSize = 11; aBehind.TextSize = 11
+		new("TextLabel", {
+			Size = UDim2.new(1, -24, 0, 36), Position = UDim2.fromOffset(12, 112), BackgroundTransparency = 1, TextWrapped = true,
+			Text = "Круга нет: камера сама мгновенно поворачивается на противника и держит прицел на голове. Тиммейты не трогаются.",
+			Font = Enum.Font.Gotham, TextSize = 10, TextColor3 = C.sub, TextXAlignment = Enum.TextXAlignment.Left, TextYAlignment = Enum.TextYAlignment.Top, Parent = ca,
+		})
+		local AF = "SpeedMenu_autoaim.json"
+		local st = {on = false, nearest = true, behind = true}
+		pcall(function()
+			local d = HttpService:JSONDecode(readfile(AF))
+			if type(d) == "table" then for k in pairs(st) do if type(d[k]) == "boolean" then st[k] = d[k] end end end
+		end)
+		local function apply()
+			__trk.noCircle = st.on
+			__trk.ncNearest = st.nearest
+			__trk.ncBehind = st.behind
+			aBtn.Text = st.on and "🎯 Автонаводка: ВКЛ" or "🎯 Автонаводка: ВЫКЛ"; paint(aBtn, st.on)
+			aPrio.Text = st.nearest and "Цель: ближайшая" or "Цель: ближе к центру"
+			aBehind.Text = "Враги сзади: " .. (st.behind and "да" or "нет"); paint(aBehind, st.behind)
+			if circle then circle.Visible = (not st.on) and circle.Visible end
+			if canSave then pcall(function() writefile(AF, HttpService:JSONEncode(st)) end) end
+		end
+		aBtn.MouseButton1Click:Connect(function()
+			st.on = not st.on
+			if st.on then
+				partI = 1; teamCheck = true
+				stickyChar = nil; queueChar = nil
+				if not aimOn then setAim(true) end
+				refresh(); saveAim()
+				pcall(function() if __trk.uwHead then __trk.uwHead() end end)
+			end
+			apply()
+		end)
+		aPrio.MouseButton1Click:Connect(function() st.nearest = not st.nearest; apply() end)
+		aBehind.MouseButton1Click:Connect(function() st.behind = not st.behind; apply() end)
+		apply()
+		if st.on and not aimOn then task.defer(function() pcall(setAim, true) end) end
+	end, function(e) __trk.report("автонаводка", e) end)
+	prioBtn.MouseButton1Click:Connect(function() prioI = prioI % #PRIOS + 1 stickyChar = nil queueChar = nil refresh() saveAim() end)
+	keyBtn.MouseButton1Click:Connect(function() keyI = keyI % #KEYS + 1 refresh() saveAim() end)
+
+	fovB.FocusLost:Connect(function()
+		aimFov = num(fovB.Text, 20, 600, aimFov)
+		fovB.Text = tostring(aimFov)
+		circle.Size = UDim2.fromOffset(aimFov * 2, aimFov * 2)
+		saveAim()
+	end)
+	smB.FocusLost:Connect(function() aimSmooth = num(smB.Text, 1, 30, aimSmooth) smB.Text = tostring(aimSmooth) saveAim() end)
+	distB.FocusLost:Connect(function() aimDist = num(distB.Text, 50, 5000, aimDist) distB.Text = tostring(aimDist) saveAim() end)
+	predB.FocusLost:Connect(function() predMs = num(predB.Text, 0, 500, predMs) predB.Text = tostring(predMs) saveAim() end)
+
+	-- ----- белый список и друзья -----
+	local wlSet = {}
+	local function parseWl()
+		wlSet = {}
+		for n in wlText:gmatch("[^,]+") do
+			n = n:gsub("^%s+", ""):gsub("%s+$", ""):lower()
+			if n ~= "" then wlSet[n] = true end
+		end
+	end
+	parseWl()
+	wlBox.FocusLost:Connect(function() wlText = wlBox.Text parseWl() saveAim() end)
+
+	local friendCache, friendPending = {}, {}
+	local function isFriend(p)
+		local v = friendCache[p.UserId]
+		if v ~= nil then return v end
+		if not friendPending[p.UserId] then
+			friendPending[p.UserId] = true
+			task.spawn(function()
+				local ok, r = pcall(function() return lp:IsFriendsWith(p.UserId) end)
+				friendCache[p.UserId] = ok and r == true
+			end)
+		end
+		return false
+	end
+
+	-- ----- выбор цели -----
+	local function visible(cam, part, char)
+		if not wallCheck then return true end
+		local params = RaycastParams.new()
+		params.FilterType = Enum.RaycastFilterType.Exclude
+		params.FilterDescendantsInstances = {lp.Character, char}
+		return workspace:Raycast(cam.CFrame.Position, part.Position - cam.CFrame.Position, params) == nil
+	end
+
+	local function screenDist(cam, part, center)
+		local sp, on = cam:WorldToViewportPoint(part.Position)
+		if not on then return math.huge end
+		return (Vector2.new(sp.X, sp.Y) - center).Magnitude
+	end
+
+	local function pickPart(c, cam, center)
+		local head = c:FindFirstChild("Head")
+		local torso = c:FindFirstChild("UpperTorso") or c:FindFirstChild("Torso") or c:FindFirstChild("HumanoidRootPart")
+		if partI == 1 then return head or torso end
+		if partI == 2 then return torso or head end
+		local best, bestD = nil, math.huge
+		for _, n in ipairs({"Head", "UpperTorso", "Torso", "HumanoidRootPart", "LowerTorso"}) do
+			local pt = c:FindFirstChild(n)
+			if pt then
+				local d = screenDist(cam, pt, center)
+				if d < bestD and visible(cam, pt, c) then best, bestD = pt, d end
+			end
+		end
+		return best or head or torso
+	end
+
+	-- ----- список целей: игроки и NPC -----
+	-- живой ли персонаж: труп (здоровье 0, состояние Dead, нет частей тела) целью не считается
+	-- запоминаем всех, кто хоть раз умирал (событие Died): игры иногда возвращают трупу здоровье
+	local deadSet = setmetatable({}, {__mode = "k"})
+	local watched = setmetatable({}, {__mode = "k"})
+	local DEAD_FLAGS = {"Dead", "IsDead", "Died", "Downed", "IsDowned", "Knocked", "Eliminated", "Ragdolled"}
+	local function watchDeath(hum, c)
+		if watched[hum] then return end
+		watched[hum] = true
+		pcall(function() hum.Died:Connect(function() deadSet[c] = os.clock() end) end)
+	end
+	local HP_NAMES = {"Health", "HP", "health", "hp", "CurrentHealth"}
+	local function isAlive(c, hum)
+		if not c or not c.Parent then return false end
+		hum = hum or c:FindFirstChildOfClass("Humanoid")
+		if not hum then return false end
+		-- игрок уже возродился в другом теле (или тела нет) — старое тело это труп
+		local owner = Players:GetPlayerFromCharacter(c)
+		if owner and owner.Character ~= c then deadSet[c] = os.clock() end
+		local dt0 = deadSet[c]
+		if dt0 then
+			-- игроки: труп навсегда; боты: «воскресают» только если 5с жили с нормальным здоровьем
+			if owner or hum.Health <= 0 or os.clock() - dt0 < 5 or hum:GetState() == Enum.HumanoidStateType.Dead then return false end
+			deadSet[c] = nil
+		end
+		watchDeath(hum, c)
+		if hum.Health <= 0 then deadSet[c] = os.clock() return false end
+		local st = hum:GetState()
+		if st == Enum.HumanoidStateType.Dead then deadSet[c] = os.clock() return false end
+		-- своя система здоровья игры: атрибуты и числовые значения
+		for _, n in ipairs(HP_NAMES) do
+			local av = c:GetAttribute(n) or hum:GetAttribute(n)
+			if type(av) == "number" and av <= 0 then deadSet[c] = os.clock() return false end
+			local nv = c:FindFirstChild(n) or hum:FindFirstChild(n)
+			if nv and (nv:IsA("NumberValue") or nv:IsA("IntValue")) and nv.Value <= 0 then deadSet[c] = os.clock() return false end
+		end
+		for _, n in ipairs(DEAD_FLAGS) do
+			if c:GetAttribute(n) == true or hum:GetAttribute(n) == true then return false end
+			local bv = c:FindFirstChild(n)
+			if bv and bv:IsA("BoolValue") and bv.Value then return false end
+		end
+		return c:FindFirstChild("HumanoidRootPart") ~= nil or c:FindFirstChild("Head") ~= nil
+	end
+	local npcs, npcT = {}, 0
+	-- реестр всех Humanoid в мире: заполняется один раз по частям и дальше по событиям,
+	-- чтобы не перебирать весь мир каждые несколько секунд (это давало рывки)
+	local humSet = setmetatable({}, {__mode = "k"})
+	task.spawn(function()
+		local all = workspace:GetDescendants()
+		for i, d in ipairs(all) do
+			if d:IsA("Humanoid") then humSet[d] = true end
+			if i % 3000 == 0 then task.wait() end
+		end
+	end)
+	local humConn = workspace.DescendantAdded:Connect(function(d) if d:IsA("Humanoid") then humSet[d] = true end end)
+	table.insert(_G.SpeedMenuCleanup, function() pcall(function() humConn:Disconnect() end) end)
+	local function refreshNpcs()
+		local list = {}
+		for d in pairs(humSet) do
+			if not d.Parent then humSet[d] = nil
+			elseif d.Health > 0 then
+				local m = d.Parent
+				if m and m:IsA("Model") and m ~= lp.Character and not Players:GetPlayerFromCharacter(m) and isAlive(m, d) then
+					table.insert(list, {char = m, name = m.Name, npc = true})
+				end
+			end
+		end
+		npcs = list
+	end
+	local function entities()
+		local list = {}
+		for _, p in ipairs(Players:GetPlayers()) do
+			if p ~= lp and p.Character then table.insert(list, {plr = p, char = p.Character, name = p.DisplayName}) end
+		end
+		-- боты (NPC) — всегда в списке целей; список обновляется раз в секунду
+		if os.clock() - npcT > 1.5 then npcT = os.clock(); pcall(refreshNpcs) end
+		for _, e in ipairs(npcs) do
+			if e.char and e.char.Parent then table.insert(list, e) end
+		end
+		return list
+	end
+	-- тиммейт? Проверяем несколько признаков: в разных играх команда хранится по-разному
+	local function teamOf(p)
+		local v
+		pcall(function()
+			v = p:GetAttribute("Team") or p:GetAttribute("team") or p:GetAttribute("TeamName")
+			if v == nil and p.Character then v = p.Character:GetAttribute("Team") or p.Character:GetAttribute("team") end
+			if v == nil then
+				local ls = p:FindFirstChild("leaderstats")
+				local tv = (ls and (ls:FindFirstChild("Team") or ls:FindFirstChild("Команда"))) or p:FindFirstChild("Team")
+				if tv and tv:IsA("ValueBase") then v = tv.Value end
+			end
+		end)
+		return v
+	end
+	local function sameTeam(p)
+		if not p or p == lp then return false end
+		if p.Team ~= nil and lp.Team ~= nil then return p.Team == lp.Team end
+		local ok, same = pcall(function()
+			return (not p.Neutral) and (not lp.Neutral) and p.TeamColor == lp.TeamColor
+		end)
+		if ok and same then return true end
+		local a, b = teamOf(p), teamOf(lp)
+		if a ~= nil and b ~= nil then return tostring(a) == tostring(b) end
+		return false
+	end
+	__trk.sameTeam = sameTeam
+	local function allowed(ent)
+		local c = ent.char
+		if not c or not c.Parent or c == lp.Character then return nil end
+		local p = ent.plr
+		if p and (teamGames[tostring(game.PlaceId)] or __trk.forceTeam) and sameTeam(p) then return nil end
+		-- «Не трогать своих» работает всегда, даже в режиме «все цели»
+		if p and teamCheck and sameTeam(p) then return nil end
+		if p and not allMode then
+			if friendCheck and isFriend(p) then return nil end
+			if wlSet[p.Name:lower()] or wlSet[p.DisplayName:lower()] then return nil end
+		end
+		local hum = c:FindFirstChildOfClass("Humanoid")
+		if not isAlive(c, hum) then return nil end
+		if skipFF and c:FindFirstChildOfClass("ForceField") then return nil end
+		return hum
+	end
+
+	-- ----- ТОЧНОСТЬ: своя оценка скорости цели, пинг, расчёт точки перехвата -----
+	local Stats = game:GetService("Stats")
+	local pingVal, pingT = 0, 0
+	local function getPing()
+		local now = os.clock()
+		if now - pingT > 0.5 then
+			pingT = now
+			local ok, v = pcall(function() return Stats.Network.ServerStatsItem["Data Ping"]:GetValue() end)
+			pingVal = (ok and tonumber(v) or 0) / 1000
+		end
+		return pingVal
+	end
+
+	-- скорость считаем по смещению позиции и сглаживаем (AssemblyLinearVelocity часто врёт)
+	local trk = setmetatable({}, {__mode = "k"})
+	local function velOf(part)
+		local now, pos = os.clock(), part.Position
+		local r = trk[part]
+		if not r then
+			r = {p = pos, t = now, v = part.AssemblyLinearVelocity}
+			trk[part] = r
+			return r.v
+		end
+		local dt = now - r.t
+		-- чужие игроки двигаются «рывками» по сети: считаем скорость только когда позиция реально обновилась,
+		-- иначе в кадрах без обновления скорость падала в 0 и прицел дёргался
+		if (pos - r.p).Magnitude > 0.003 then
+			local raw = dt > 0.5 and part.AssemblyLinearVelocity or (pos - r.p) / math.max(dt, 0.008)
+			if raw.Magnitude > 120 or (pos - r.p).Magnitude > 25 then raw = r.v end -- телепорт/респавн не считаем скоростью
+			r.v = r.v:Lerp(raw, 0.3)
+			r.p, r.t = pos, now
+		elseif dt > 0.25 then
+			r.v = r.v * 0.5 -- цель стоит
+			r.t = now
+		end
+		return r.v
+	end
+
+	-- точка перехвата: итеративно уточняем время полёта пули
+	local function solve(origin, part, hum)
+		-- сдвиг точки наведения (калибровка под игру): вверх/вниз и вперёд по взгляду цели
+		local pos = part.Position
+		if __trk.aimOffY and __trk.aimOffY ~= 0 then pos = pos + Vector3.new(0, __trk.aimOffY, 0) end
+		local function done(p) __trk.lastAim = p; return p end
+		local doLead = predOn or (ballistic and bulletSpeed > 0)
+		if not doLead then return done(pos) end
+		local v = velOf(part)
+		if hum and hum.FloorMaterial ~= Enum.Material.Air then v = Vector3.new(v.X, 0, v.Z) end -- шаги не дают дрожание по Y
+		local lag = (predOn and predMs / 1000 or 0) + (autoPing and getPing() * 0.5 or 0)
+		local aim = pos
+		if ballistic and bulletSpeed > 0 then
+			local t = (pos - origin).Magnitude / bulletSpeed
+			for _ = 1, 4 do
+				aim = pos + v * (t + lag)
+				t = (aim - origin).Magnitude / bulletSpeed
+			end
+			if dropOn then aim += Vector3.new(0, 0.5 * workspace.Gravity * t * t, 0) end
+		else
+			aim = pos + v * lag
+		end
+		return done(aim)
+	end
+
+	local partMem = setmetatable({}, {__mode = "k"})
+	local aimMem = setmetatable({}, {__mode = "k"})
+	local function evaluate(cam, ent, center)
+		local hum = allowed(ent)
+		if not hum then return nil end
+		local c = ent.char
+		local part = pickPart(c, cam, center)
+		if not part then return nil end
+		-- не перескакиваем между головой и торсом: держим выбранную часть минимум 0.4с
+		local nowE = os.clock()
+		local pm = partMem[c]
+		if pm and pm.part ~= part and pm.part.Parent and nowE - pm.t < 0.4 then
+			part = pm.part
+		elseif not pm or pm.part ~= part then
+			partMem[c] = {part = part, t = nowE}
+		end
+		-- выбранная часть закрыта — берём любую видимую
+		if not visible(cam, part, c) then
+			local alt
+			for _, n in ipairs({"UpperTorso", "Torso", "HumanoidRootPart", "LowerTorso", "Head"}) do
+				local pt = c:FindFirstChild(n)
+				if pt and pt ~= part and visible(cam, pt, c) then alt = pt break end
+			end
+			if not alt then return nil end
+			part = alt
+		end
+		local mine = getHRP()
+		local dist = (part.Position - (mine and mine.Position or cam.CFrame.Position)).Magnitude
+		if dist > aimDist then return nil end
+		local pos = solve(cam.CFrame.Position, part, hum)
+		-- лёгкое сглаживание точки прицеливания (убирает мелкую дрожь от сетевых рывков цели)
+		local am = aimMem[c]
+		if am and am.part == part and nowE - am.t < 0.3 and (am.p - pos).Magnitude < 6 then
+			pos = am.p:Lerp(pos, 1 - math.exp(-math.max(nowE - am.t, 0) / 0.03))
+		end
+		aimMem[c] = {p = pos, t = nowE, part = part}
+		local sp, on = cam:WorldToViewportPoint(pos)
+		local nc = __trk.noCircle
+		if not on and not (nc and __trk.ncBehind) then return nil end
+		local sp2 = on and Vector2.new(sp.X, sp.Y) or center
+		local sd = on and (sp2 - center).Magnitude or 1e5
+		if not nc and sd > aimFov then return nil end
+		local score
+		if nc then
+			score = __trk.ncNearest and dist or (sd + dist * 0.01)
+		else
+			score = prioI == 1 and sd or (prioI == 2 and dist or hum.Health)
+		end
+		return {ent = ent, name = ent.name, pos = pos, sp = sp2, score = score, hum = hum, dist = dist, part = part}
+	end
+
+	-- ----- НОВОЕ: очередь целей -----
+	queueGap = 0
+	local queueCool = setmetatable({}, {__mode = "k"})
+	local function charAlive(c)
+		return isAlive(c)
+	end
+	local function getQueueTarget(cam, list, center)
+		local now = os.clock()
+		if queueChar then
+			for _, e in ipairs(list) do
+				if e.char == queueChar then
+					local t = evaluate(cam, e, center)
+					if t then queueLost = nil; return t end
+				end
+			end
+			-- текущая цель не подходит: мертва — берём следующую сразу;
+			-- жива, но пропала (за стеной/вне круга) — ждём 0.6с, потом откладываем на 4с
+			if charAlive(queueChar) then
+				queueLost = queueLost or now
+				if now - queueLost < 0.6 then return nil end
+				queueCool[queueChar] = now + 4
+			end
+			queueChar, queueLost = nil, nil
+			queueGap = now + 0.25
+		end
+		if now < queueGap then return nil end
+		local best, bestCool
+		for _, e in ipairs(list) do
+			local t = evaluate(cam, e, center)
+			if t then
+				if (queueCool[e.char] or 0) > now then
+					if not bestCool or t.score < bestCool.score then bestCool = t end
+				elseif not best or t.score < best.score then
+					best = t
+				end
+			end
+		end
+		best = best or bestCool
+		if best then queueChar = best.ent.char end
+		return best
+	end
+
+	local function getTarget(cam)
+		local center = cam.ViewportSize / 2
+		local list = entities()
+		if queueOn then return getQueueTarget(cam, list, center) end
+		if sticky and stickyChar then
+			for _, e in ipairs(list) do
+				if e.char == stickyChar then
+					local t = evaluate(cam, e, center)
+					if t then return t end
+				end
+			end
+			stickyChar = nil
+		end
+		local best
+		for _, e in ipairs(list) do
+			local t = evaluate(cam, e, center)
+			if t and (not best or t.score < best.score) then best = t end
+		end
+		if best and sticky then stickyChar = best.ent.char end
+		return best
+	end
+
+	local function keyDown()
+		local k = KEYS[keyI]
+		if k == "ПКМ" then return UIS:IsMouseButtonPressed(Enum.UserInputType.MouseButton2) end
+		if k == "ЛКМ" then return UIS:IsMouseButtonPressed(Enum.UserInputType.MouseButton1) end
+		if k == "Shift" then return UIS:IsKeyDown(Enum.KeyCode.LeftShift) end
+		return UIS:IsKeyDown(Enum.KeyCode[k])
+	end
+
+	local function showTarget(cam, t)
+		if not showInd then hideInd() return end
+		local center = cam.ViewportSize / 2
+		local d = t.sp - center
+		local len = d.Magnitude
+		line.Size = UDim2.fromOffset(len, 2)
+		line.Position = UDim2.fromOffset(center.X + d.X / 2, center.Y + d.Y / 2)
+		line.Rotation = math.deg(math.atan2(d.Y, d.X))
+		line.Visible = true
+		tag.Position = UDim2.fromOffset(t.sp.X, t.sp.Y + 14)
+		tag.Text = string.format("%s · %d хп · %dм", t.name, math.floor(t.hum.Health), math.floor(t.dist))
+		tag.Visible = true
+	end
+
+	local circStroke = circle:FindFirstChildOfClass("UIStroke")
+	RunService.Heartbeat:Connect(function()
+		if __trk.noCircle and circle.Visible then circle.Visible = false end
+		if not circStroke then return end
+		if circMode == 2 then
+			circStroke.Color = Color3.fromHSV((os.clock() * 0.25) % 1, 1, 1)
+		elseif circMode == 3 then
+			circStroke.Color = aimLocked and Color3.fromRGB(255, 60, 60) or Color3.new(1, 1, 1)
+		else
+			circStroke.Color = Color3.new(1, 1, 1)
+		end
+	end)
+
+	local vuAim = game:GetService("VirtualUser")
+	local lastFire = 0
+	local function useWeapon(cam)
+		local c = lp.Character
+		local tool = c and c:FindFirstChildOfClass("Tool")
+		if tool then
+			pcall(function() tool:Activate() end)
+		else
+			local h = getHum()
+			local bp = lp:FindFirstChildOfClass("Backpack")
+			local t2 = bp and bp:FindFirstChildOfClass("Tool")
+			if h and t2 then pcall(function() h:EquipTool(t2) end) end
+		end
+		pcall(function() vuAim:ClickButton1(Vector2.new(), cam.CFrame) end)
+	end
+	local function fire(cam)
+		local now = os.clock()
+		if now - lastFire < 0.1 then return end
+		lastFire = now
+		useWeapon(cam)
+	end
+
+	pcall(function() RunService:UnbindFromRenderStep("SpeedMenuAim") end)
+	RunService:BindToRenderStep("SpeedMenuAim", Enum.RenderPriority.Camera.Value + 1, function(dt)
+		aimLocked = false
+		local cam = workspace.CurrentCamera
+		if not aimOn or freeOn or not cam then hideInd() return end
+		local touchOnly = UIS.TouchEnabled and not UIS.KeyboardEnabled
+		local active = touchOnly or (not UIS:GetFocusedTextBox() and keyDown())
+		if not active then stickyChar = nil; queueChar = nil; queueLost = nil; hideInd() return end
+		if stickyChar and not isAlive(stickyChar) then stickyChar = nil end
+		if queueChar and not isAlive(queueChar) then queueChar, queueLost = nil, nil; queueGap = os.clock() + 0.25 end
+		local t = getTarget(cam)
+		if t then
+			showTarget(cam, t)
+			aimLocked = true
+			local goal = CFrame.lookAt(cam.CFrame.Position, t.pos)
+			local err = math.acos(math.clamp(cam.CFrame.LookVector:Dot(goal.LookVector), -1, 1))
+			local a = aimSmooth <= 1 and 1 or 1 - (1 - 1 / aimSmooth) ^ (dt * 60)
+			if err < math.rad(0.15) then a = 0 elseif err < math.rad(1.5) then a = 1 end -- почти навелись: фиксируем точно, без дрожания
+			if err > math.rad(25) then a = math.max(a, 0.6) end -- далеко: быстро подтягиваем, потом доводим плавно
+			if __trk.noCircle then a = 1 end -- автонаводка: точно в точку каждый кадр
+			cam.CFrame = a >= 1 and goal or cam.CFrame:Lerp(goal, a)
+			-- стреляем, когда прицел внутри угловых размеров части тела цели
+			local tol = math.max(math.atan(t.part.Size.Magnitude * 0.25 / math.max(t.dist, 1)), math.rad(0.4))
+			if autoFire and err <= tol then fire(cam) end
+		else
+			hideInd()
+		end
+	end)
+
+	UIS.InputBegan:Connect(function(i, gp)
+		if not gp and i.KeyCode == Enum.KeyCode.RightAlt then setAim(not aimOn) end
+	end)
+
+	-- в своём блоке, чтобы не упереться в лимит локальных переменных
+	do
+	-- =================================================================
+	-- ===== БОТ v2: умный — ищет путь, прячется от тупиков, стреляет очередями
+	-- =================================================================
+	local PFS = game:GetService("PathfindingService")
+	local c17 = card("БОТ (играет за тебя)", 336, 17)
+	local botBtn = toggleBtn(c17, 28, "Бот: ВЫКЛ")
+	label(c17, "Дистанция боя", 66)
+	local keepB = numBox(c17, 66, 30)
+	new("TextLabel", {
+		Size = UDim2.new(1, -24, 0, 64), Position = UDim2.fromOffset(12, 102), BackgroundTransparency = 1,
+		Text = "Бот v2: выбирает цель с учётом дистанции, видимости и здоровья, обходит препятствия по навигационной сетке, держит дистанцию боя, двигается боком, стреляет очередями только когда цель в прицеле и видна, не застревает. Бессмертие включается само.",
+		Font = Enum.Font.Gotham, TextSize = 10, TextColor3 = C.sub, TextWrapped = true,
+		TextXAlignment = Enum.TextXAlignment.Left, TextYAlignment = Enum.TextYAlignment.Top, Parent = c17,
+	})
+
+	local botOn, botGod = false, false
+	local keepDist = 30
+	local botTarget, targetSince = nil, 0
+	local lastPick, lastMove, lastJump = 0, 0, 0
+	local unseenSince = nil -- когда текущая цель пропала из виду
+	local strafeDir, strafeUntil = 1, 0
+	local burstUntil, pauseUntil, lastShot = 0, 0, 0
+	local lastPos, lastPosT, stuck = nil, 0, 0
+	local botSkip = setmetatable({}, {__mode = "k"})
+	local wps, wpI, pathBusy, pathT, pathGoal, pathFails = nil, 1, false, 0, nil, 0
+	local wanderT = 0
+	local vu = game:GetService("VirtualUser")
+
+	keepB.FocusLost:Connect(function() keepDist = num(keepB.Text, 5, 300, keepDist) keepB.Text = tostring(keepDist) end)
+
+	-- ---- настройки бота (для карт с подкопами вроде «Подземной войны») ----
+	local BOTCFG = "SpeedMenu_botcfg.json"
+	local bc = {direct = false, visOnly = false, wander = false, players = true}
+	pcall(function()
+		local d = HttpService:JSONDecode(readfile(BOTCFG))
+		if type(d) == "table" then for k in pairs(bc) do if type(d[k]) == "boolean" then bc[k] = d[k] end end end
+	end)
+	local function saveBc() if canSave then pcall(function() writefile(BOTCFG, HttpService:JSONEncode(bc)) end) end end
+	local bs1 = row(c17, 172, 32)
+	local bs2 = row(c17, 208, 32)
+	local bDirect = cell(bs1, 2, "", C.btn)
+	local bVis = cell(bs1, 2, "", C.btn)
+	local bWander = cell(bs2, 2, "", C.btn)
+	local bPlayers = cell(bs2, 2, "", C.btn)
+	for _, b in ipairs({bDirect, bVis, bWander, bPlayers}) do b.TextSize = 10 end
+	local botInfo = new("TextLabel", {
+		Size = UDim2.new(1, -24, 0, 84), Position = UDim2.fromOffset(12, 246), BackgroundTransparency = 1, TextWrapped = true, Text = "Цель: нет",
+		Font = Enum.Font.GothamBold, TextSize = 12, TextColor3 = C.text, TextXAlignment = Enum.TextXAlignment.Left, TextYAlignment = Enum.TextYAlignment.Top, Parent = c17,
+	})
+	local function showBc()
+		bDirect.Text = bc.direct and "🏃 Идти: напрямую" or "🗺 Идти: по пути"; paint(bDirect, bc.direct)
+		bVis.Text = "👁 Только видимые: " .. (bc.visOnly and "да" or "нет"); paint(bVis, bc.visOnly)
+		bWander.Text = "🚶 Бродить без цели: " .. (bc.wander and "да" or "нет"); paint(bWander, bc.wander)
+		bPlayers.Text = "🧍 Только игроки: " .. (bc.players and "да" or "нет"); paint(bPlayers, bc.players)
+	end
+	showBc()
+	local function flip(k) return function() bc[k] = not bc[k]; showBc(); saveBc(); botTarget = nil; wps = nil end end
+	bDirect.MouseButton1Click:Connect(flip("direct"))
+	bVis.MouseButton1Click:Connect(flip("visOnly"))
+	bWander.MouseButton1Click:Connect(flip("wander"))
+	bPlayers.MouseButton1Click:Connect(flip("players"))
+	local tMark
+	local function markTarget(char)
+		if not char then pcall(function() if tMark then tMark:Destroy() end end); tMark = nil; return end
+		if tMark and tMark.Adornee == char and tMark.Parent then return end
+		pcall(function() if tMark then tMark:Destroy() end end)
+		tMark = Instance.new("Highlight")
+		tMark.FillColor = Color3.fromRGB(255, 200, 40); tMark.OutlineColor = Color3.fromRGB(255, 230, 120)
+		tMark.FillTransparency = 0.55; tMark.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+		tMark.Adornee = char; tMark.Parent = workspace.CurrentCamera
+	end
+	table.insert(_G.SpeedMenuCleanup, function() markTarget(nil) end)
+
+	local function setBot(v)
+		botOn = v
+		if not v then pcall(markTarget, nil); pcall(function() botInfo.Text = "Цель: нет" end) end
+		botBtn.Text = v and "Бот: ВКЛ (бессмертный)" or "Бот: ВЫКЛ"
+		paint(botBtn, v)
+		wps, pathGoal, botTarget = nil, nil, nil
+		if v then
+			if not god then
+				god = true; botGod = true
+				local h = getHum()
+				if h then pcall(function() h:SetStateEnabled(Enum.HumanoidStateType.Dead, false) end) end
+				refreshUI()
+			end
+		else
+			if botGod then
+				god = false; botGod = false
+				local h = getHum()
+				if h then pcall(function() h:SetStateEnabled(Enum.HumanoidStateType.Dead, true) end) end
+				refreshUI()
+			end
+			local h, r = getHum(), getHRP()
+			if h and r then h:MoveTo(r.Position) end
+		end
+	end
+	botBtn.MouseButton1Click:Connect(function() setBot(not botOn) end)
+
+	local function rayParams(extra)
+		local p = RaycastParams.new()
+		p.FilterType = Enum.RaycastFilterType.Exclude
+		p.FilterDescendantsInstances = {lp.Character, extra}
+		return p
+	end
+	local function botSees(hrp, part, char)
+		local head = lp.Character and lp.Character:FindFirstChild("Head")
+		local o = head and head.Position or hrp.Position
+		return workspace:Raycast(o, part.Position - o, rayParams(char)) == nil
+	end
+
+	-- оценка цели: чем меньше, тем лучше
+	local function scoreOf(hrp, ent, now)
+		local hum = allowed(ent)
+		if not hum then return nil end
+		if bc.players and not ent.plr then return nil end
+		if (botSkip[ent.char] or 0) > now then return nil end
+		local r = ent.char:FindFirstChild("HumanoidRootPart")
+		if not r then return nil end
+		local d = (r.Position - hrp.Position).Magnitude
+		local vis = botSees(hrp, ent.char:FindFirstChild("Head") or r, ent.char)
+		if bc.visOnly and not vis then return nil end
+		return d + (vis and 0 or 35) + math.min(hum.Health, 200) * 0.25, r, d, vis
+	end
+
+	local function requestPath(to)
+		if pathBusy then return end
+		pathBusy = true
+		pathGoal, pathT = to, os.clock()
+		task.spawn(function()
+			local hrp = getHRP()
+			if hrp then
+				local path = PFS:CreatePath({AgentRadius = 2, AgentHeight = 5, AgentCanJump = true})
+				local ok = pcall(function() path:ComputeAsync(hrp.Position, to) end)
+				if ok and path.Status == Enum.PathStatus.Success then
+					wps = path:GetWaypoints(); wpI = 2; pathFails = 0
+				else
+					wps = nil; pathFails += 1
+				end
+			end
+			pathBusy = false
+		end)
+	end
+	local function followPath(hum, hrp)
+		local wp = wps and wps[wpI]
+		if not wp then return false end
+		local flat = Vector3.new(wp.Position.X, hrp.Position.Y, wp.Position.Z)
+		if (flat - hrp.Position).Magnitude < 4 then
+			wpI += 1
+			wp = wps[wpI]
+			if not wp then wps = nil; return false end
+		end
+		if wp.Action == Enum.PathWaypointAction.Jump then hum.Jump = true end
+		hum:MoveTo(wp.Position)
+		return true
+	end
+	local function goTo(hum, hrp, pos, now)
+		if bc.direct then
+			-- напрямую к цели: без поиска пути (в подкопах и туннелях он часто не находится)
+			wps = nil
+			hum:MoveTo(pos)
+			local flat = (pos - hrp.Position) * Vector3.new(1, 0, 1)
+			if flat.Magnitude > 0.5 and workspace:Raycast(hrp.Position - Vector3.new(0, 1.5, 0), flat.Unit * 3, rayParams()) then hum.Jump = true end
+			return
+		end
+		-- заново строим путь, если цель сместилась или путь устарел
+		if not pathBusy and (not wps or not pathGoal or (pathGoal - pos).Magnitude > 12 or now - pathT > 1.5) then
+			requestPath(pos)
+		end
+		if not followPath(hum, hrp) then hum:MoveTo(pos) end
+	end
+
+	pcall(function() RunService:UnbindFromRenderStep("SpeedMenuBot") end)
+	RunService:BindToRenderStep("SpeedMenuBot", Enum.RenderPriority.Camera.Value + 2, function(dt)
+		if not botOn then return end
+		local cam = workspace.CurrentCamera
+		local hum, hrp = getHum(), getHRP()
+		if not (cam and hum and hrp) or hum.Health <= 0 then return end
+		local now = os.clock()
+
+		-- ----- очередь целей: держим одну, пока не умрёт / не станет недостижимой -----
+		if now - lastPick > 0.1 then
+			lastPick = now
+			local cs, cvis
+			if botTarget then
+				local s, _, _, v = scoreOf(hrp, botTarget, now)
+				cs, cvis = s, v
+			end
+			if not cs then
+				botTarget, unseenSince = nil, nil -- мертва / ушла / в пропуске
+			elseif cvis then
+				unseenSince = nil
+			else
+				unseenSince = unseenSince or now
+			end
+			-- новую берём только если цели нет или она 3с не видна, а другая есть
+			if not botTarget or (unseenSince and now - unseenSince > 3) then
+				local best, bestS
+				for _, ent in ipairs(entities()) do
+					if ent ~= botTarget then
+						local s = scoreOf(hrp, ent, now)
+						if s and (not bestS or s < bestS) then best, bestS = ent, s end
+					end
+				end
+				if best then
+					if botTarget then botSkip[botTarget.char] = now + 5 end
+					botTarget, targetSince, unseenSince = best, now, nil
+					wps, pathGoal, pathFails = nil, nil, 0
+				end
+			end
+		end
+		local ent = botTarget
+		local tRoot = ent and allowed(ent) and ent.char:FindFirstChild("HumanoidRootPart")
+
+		-- ----- нет цели: патрулируем по навигации -----
+		if not tRoot then
+			markTarget(nil)
+			botInfo.Text = "Цель: нет" .. (bc.visOnly and " (жду, пока враг появится в поле зрения)" or "")
+			if not bc.wander then
+				if now - lastMove > 1 then lastMove = now; hum:MoveTo(hrp.Position) end
+				return
+			end
+			if now - wanderT > 4 or not wps then
+				wanderT = now
+				requestPath(hrp.Position + Vector3.new(math.random(-60, 60), 0, math.random(-60, 60)))
+			end
+			if not followPath(hum, hrp) then
+				if now - lastMove > 3 then
+					lastMove = now
+					hum:MoveTo(hrp.Position + Vector3.new(math.random(-40, 40), 0, math.random(-40, 40)))
+				end
+			end
+			return
+		end
+
+		local head = ent.char:FindFirstChild("Head")
+		local dist = (tRoot.Position - hrp.Position).Magnitude
+		local seen = botSees(hrp, head or tRoot, ent.char)
+		local inRange = dist <= keepDist + 25
+		markTarget(ent.char)
+		botInfo.Text = string.format("Цель: %s · %d м · %s\nДвижение: %s", (ent.plr and ent.plr.DisplayName) or ent.name or "?", math.floor(dist),
+			seen and "видно ✅" or "за стеной 🧱", bc.direct and "напрямую" or (wps and "по найденному пути" or (pathFails > 0 and "путь не найден" or "ищу путь")))
+
+		-- ----- движение -----
+		if seen and inRange then
+			-- бой: держим дистанцию и двигаемся
