@@ -1,0 +1,376 @@
+-- W1NTEZ Lite: автонаводка без круга, авто-выстрел, килаура, ESP, ноклип, полёт, бесконечные прыжки
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local UIS = game:GetService("UserInputService")
+local lp = Players.LocalPlayer
+local cam = workspace.CurrentCamera
+
+if _G.W1Lite then pcall(_G.W1Lite) end
+local conns, on = {}, {aim = false, esp = false, clip = false, fly = false, jump = false}
+local function bind(sig, f) local c = sig:Connect(f); table.insert(conns, c); return c end
+
+local function hum() local c = lp.Character return c and c:FindFirstChildOfClass("Humanoid") end
+local function root() local c = lp.Character return c and c:FindFirstChild("HumanoidRootPart") end
+
+-- свой или враг: команда Roblox, цвет команды или метка Team
+local function teamOf(p)
+	local v = p:GetAttribute("Team")
+	if v == nil and p.Character then v = p.Character:GetAttribute("Team") end
+	return v
+end
+local function mate(p)
+	if p.Team ~= nil and lp.Team ~= nil then return p.Team == lp.Team end
+	if not p.Neutral and not lp.Neutral and p.TeamColor == lp.TeamColor then return true end
+	local a, b = teamOf(p), teamOf(lp)
+	return a ~= nil and b ~= nil and tostring(a) == tostring(b)
+end
+local function alive(c)
+	local h = c and c:FindFirstChildOfClass("Humanoid")
+	return h and h.Health > 0 and c:FindFirstChild("Head") ~= nil
+end
+
+-- ===== окно =====
+local gui = Instance.new("ScreenGui")
+gui.Name = "W1NTEZLite"; gui.ResetOnSpawn = false
+pcall(function() gui.Parent = (gethui and gethui()) or game:GetService("CoreGui") end)
+if not gui.Parent then gui.Parent = lp:WaitForChild("PlayerGui") end
+
+local frame = Instance.new("Frame")
+frame.Size = UDim2.fromOffset(190, 566); frame.Position = UDim2.new(0, 20, 0.5, -283)
+frame.BackgroundColor3 = Color3.fromRGB(24, 18, 40); frame.Active = true; frame.Draggable = true; frame.Parent = gui
+Instance.new("UICorner", frame).CornerRadius = UDim.new(0, 12)
+local st = Instance.new("UIStroke", frame); st.Color = Color3.fromRGB(139, 92, 246); st.Thickness = 2
+local title = Instance.new("TextLabel")
+title.Size = UDim2.new(1, -80, 0, 34); title.Position = UDim2.fromOffset(12, 0); title.BackgroundTransparency = 1
+title.Text = "W1NTEZ Lite"; title.Font = Enum.Font.GothamBold; title.TextSize = 16
+title.TextColor3 = Color3.new(1, 1, 1); title.TextXAlignment = Enum.TextXAlignment.Left; title.Parent = frame
+local close = Instance.new("TextButton")
+close.Size = UDim2.fromOffset(28, 28); close.Position = UDim2.new(1, -34, 0, 4); close.Text = "✕"
+close.Font = Enum.Font.GothamBold; close.TextSize = 14; close.TextColor3 = Color3.new(1, 1, 1)
+close.BackgroundColor3 = Color3.fromRGB(200, 50, 70); close.Parent = frame
+Instance.new("UICorner", close).CornerRadius = UDim.new(0, 8)
+
+local btns = {}
+local function button(key, text, y)
+	local b = Instance.new("TextButton")
+	b.Size = UDim2.new(1, -24, 0, 40); b.Position = UDim2.fromOffset(12, y)
+	b.Font = Enum.Font.GothamBold; b.TextSize = 14; b.TextColor3 = Color3.new(1, 1, 1); b.Parent = frame
+	Instance.new("UICorner", b).CornerRadius = UDim.new(0, 8)
+	local function paint()
+		b.Text = text .. (on[key] and ": ВКЛ" or ": ВЫКЛ")
+		b.BackgroundColor3 = on[key] and Color3.fromRGB(124, 58, 237) or Color3.fromRGB(54, 47, 84)
+	end
+	paint()
+	btns[key] = paint
+	b.MouseButton1Click:Connect(function() on[key] = not on[key]; paint(); if btns[key .. "_cb"] then btns[key .. "_cb"]() end end)
+end
+button("aim", "🎯 Автонаводка", 40)
+button("shoot", "🔫 Авто-выстрел", 88)
+button("esp", "👁 ESP", 136)
+button("clip", "🚪 Ноклип", 184)
+button("fly", "🕊 Полёт", 232)
+button("jump", "🦘 Беск. прыжок", 280)
+on.cross = true
+button("cross", "➕ Прицел на голове", 328)
+
+-- сдвиг прицела по высоте головы (запоминается)
+local headOff = 0
+pcall(function() headOff = tonumber(readfile("W1Lite_head.txt")) or 0 end)
+local offLabel
+local function small(text, x, w, cb)
+	local b = Instance.new("TextButton")
+	b.Size = UDim2.fromOffset(w, 34); b.Position = UDim2.fromOffset(x, 376); b.Text = text
+	b.Font = Enum.Font.GothamBold; b.TextSize = 13; b.TextColor3 = Color3.new(1, 1, 1)
+	b.BackgroundColor3 = Color3.fromRGB(54, 47, 84); b.Parent = frame
+	Instance.new("UICorner", b).CornerRadius = UDim.new(0, 8)
+	if cb then b.MouseButton1Click:Connect(cb) end
+	return b
+end
+local function showOff()
+	offLabel.Text = string.format("%+.1f", headOff)
+	pcall(function() writefile("W1Lite_head.txt", tostring(headOff)) end)
+end
+small("⬇", 12, 44, function() headOff = math.max(-3, headOff - 0.2); showOff() end)
+offLabel = small("", 62, 66)
+offLabel.AutoButtonColor = false
+small("⬆", 134, 44, function() headOff = math.min(3, headOff + 0.2); showOff() end)
+showOff()
+
+-- килаура: кнопка и радиус
+button("aura", "⚔ Килаура", 418)
+local auraR = 25
+pcall(function() auraR = tonumber(readfile("W1Lite_aura.txt")) or 25 end)
+local radLabel
+local function small2(text, x, w, cb)
+	local b = small(text, x, w, cb)
+	b.Position = UDim2.fromOffset(x, 466)
+	return b
+end
+local function showR()
+	radLabel.Text = "Радиус: " .. auraR
+	pcall(function() writefile("W1Lite_aura.txt", tostring(auraR)) end)
+end
+small2("−", 12, 44, function() auraR = math.max(5, auraR - 5); showR() end)
+radLabel = small2("", 62, 66)
+radLabel.AutoButtonColor = false; radLabel.TextSize = 11
+small2("+", 134, 44, function() auraR = math.min(300, auraR + 5); showR() end)
+showR()
+button("auraTp", "🌀 ТП к цели", 508)
+
+-- прицел: красная точка в той точке головы, куда наводится аим
+local dotGui = Instance.new("BillboardGui")
+dotGui.Size = UDim2.fromOffset(14, 14); dotGui.AlwaysOnTop = true; dotGui.Enabled = false; dotGui.Parent = gui
+local dot = Instance.new("Frame"); dot.Size = UDim2.fromScale(1, 1); dot.BackgroundColor3 = Color3.fromRGB(255, 40, 40)
+dot.BorderSizePixel = 0; dot.Parent = dotGui
+Instance.new("UICorner", dot).CornerRadius = UDim.new(1, 0)
+local dotStroke = Instance.new("UIStroke", dot); dotStroke.Color = Color3.new(1, 1, 1); dotStroke.Thickness = 1.5
+local anchor = Instance.new("Attachment")
+local function headPoint(c) return c.Head.Position + Vector3.new(0, headOff, 0) end
+
+-- ===== автонаводка без круга: ближайший видимый враг, точно в голову =====
+local rp = RaycastParams.new(); rp.FilterType = Enum.RaycastFilterType.Exclude
+local function visible(part, char)
+	rp.FilterDescendantsInstances = {lp.Character, char, cam}
+	return workspace:Raycast(cam.CFrame.Position, part.Position - cam.CFrame.Position, rp) == nil
+end
+-- авто-выстрел: жмёт оружие, пока прицел на голове видимого врага
+local VU = game:GetService("VirtualUser")
+local VIM = game:GetService("VirtualInputManager")
+local lastShot = 0
+local function shoot()
+	local now = os.clock()
+	if now - lastShot < 0.06 then return end
+	lastShot = now
+	local c = lp.Character
+	local tool = c and c:FindFirstChildOfClass("Tool")
+	if not tool then
+		local bp = lp:FindFirstChildOfClass("Backpack")
+		local t2 = bp and bp:FindFirstChildOfClass("Tool")
+		local h = hum()
+		if t2 and h then pcall(function() h:EquipTool(t2) end) end
+		return
+	end
+	-- стреляем ровно в центр экрана: туда камера уже навела прицел на голову
+	local vs = cam.ViewportSize
+	local cx, cy = vs.X / 2, vs.Y / 2
+	local center = Vector2.new(cx, cy)
+	pcall(function() VIM:SendMouseMoveEvent(cx, cy, game) end)
+	pcall(function() VU:Button1Down(center, cam.CFrame) end)
+	pcall(function() tool:Activate() end)
+	task.delay(0.03, function() pcall(function() VU:Button1Up(center, cam.CFrame) end) end)
+end
+local target
+local lastPick = 0
+local function pick()
+	local r = root(); if not r then return nil end
+	local best, bestD
+	for _, p in ipairs(Players:GetPlayers()) do
+		if p ~= lp and p.Character and alive(p.Character) and not mate(p) then
+			local head = p.Character.Head
+			local d = (head.Position - r.Position).Magnitude
+			if d < 1000 and visible(head, p.Character) and (not bestD or d < bestD) then best, bestD = p, d end
+		end
+	end
+	return best
+end
+-- килаура: ближайший живой враг в радиусе, со всех сторон
+local auraLock
+local function auraTarget()
+	local r = root(); if not r then return nil end
+	-- держим одну цель, пока она жива и в радиусе: не дёргаемся между врагами
+	if auraLock and auraLock.Parent and auraLock.Character and alive(auraLock.Character) and not mate(auraLock)
+		and (auraLock.Character.Head.Position - r.Position).Magnitude <= auraR + 10 then
+		return auraLock
+	end
+	auraLock = nil
+	local best, bestD
+	for _, p in ipairs(Players:GetPlayers()) do
+		if p ~= lp and p.Character and alive(p.Character) and not mate(p) then
+			local d = (p.Character.Head.Position - r.Position).Magnitude
+			if d <= auraR and (not bestD or d < bestD) then best, bestD = p, d end
+		end
+	end
+	auraLock = best
+	return best
+end
+-- ТП-режим: прыгаем за спину цели (сквозь стены), бьём, после боя возвращаемся
+local homeCF
+local retreatUntil = 0
+local function goHome()
+	local r = root()
+	if homeCF and r then r.CFrame = homeCF; r.AssemblyLinearVelocity = Vector3.zero end
+	homeCF = nil
+end
+btns.auraTp_cb = function() if not on.auraTp then goHome() end end
+btns.aura_cb = function() if not on.aura then goHome() end end
+RunService:BindToRenderStep("W1LiteAura", Enum.RenderPriority.Camera.Value + 2, function()
+	if not on.aura then return end
+	local r = root()
+	if not r then return end
+	-- мало здоровья: уходим домой и ждём, пока восстановится
+	local h0 = hum()
+	if h0 and h0.MaxHealth > 0 then
+		local pct = h0.Health / h0.MaxHealth
+		if pct < 0.35 then retreatUntil = os.clock() + 4 end
+		if os.clock() < retreatUntil then
+			if homeCF then goHome() end
+			return
+		end
+	end
+	local t = auraTarget()
+	if not t then if homeCF then goHome() end return end
+	cam = workspace.CurrentCamera
+	if on.auraTp then
+		local tr = t.Character:FindFirstChild("HumanoidRootPart")
+		if tr then
+			if not homeCF then homeCF = r.CFrame end
+			local h = hum()
+			if h and h.Sit then h.Sit = false end
+			r.CFrame = tr.CFrame * CFrame.new(0, 0, 2.5)
+			r.AssemblyLinearVelocity = Vector3.zero
+		end
+	end
+	local hp = headPoint(t.Character)
+	-- разворачиваем персонажа к врагу (для ударов) и прицел на голову (для выстрелов)
+	local flat = Vector3.new(hp.X, r.Position.Y, hp.Z)
+	if (flat - r.Position).Magnitude > 0.5 then r.CFrame = CFrame.lookAt(r.Position, flat) end
+	cam.CFrame = CFrame.lookAt(cam.CFrame.Position, hp)
+	shoot()
+end)
+RunService:BindToRenderStep("W1LiteAim", Enum.RenderPriority.Camera.Value + 1, function()
+	cam = workspace.CurrentCamera
+	if not on.aim or not cam then target = nil; dotGui.Enabled = false return end
+	if not (target and target.Parent and target.Character and alive(target.Character) and not mate(target) and visible(target.Character.Head, target.Character)) then
+		target = nil
+		if os.clock() - lastPick > 0.1 then lastPick = os.clock(); target = pick() end
+	end
+	if target then
+		local hp = headPoint(target.Character)
+		cam.CFrame = CFrame.lookAt(cam.CFrame.Position, hp)
+		if on.shoot then shoot() end
+		if on.cross then
+			anchor.Parent = workspace.Terrain
+			anchor.WorldPosition = hp
+			dotGui.Adornee = anchor; dotGui.Enabled = true
+		else
+			dotGui.Enabled = false
+		end
+	else
+		dotGui.Enabled = false
+	end
+end)
+
+-- ===== ESP: враги красные, свои зелёные, ник и дистанция =====
+local esp = {}
+local function clearEsp(p) if esp[p] then for _, o in pairs(esp[p]) do pcall(function() o:Destroy() end) end esp[p] = nil end end
+local espT = 0
+bind(RunService.Heartbeat, function(dt)
+	if not on.esp then if next(esp) then for p in pairs(esp) do clearEsp(p) end end return end
+	espT = espT + dt
+	if espT < 0.1 then return end
+	espT = 0
+	local r = root()
+	for _, p in ipairs(Players:GetPlayers()) do
+		local c = p.Character
+		if p ~= lp and c and alive(c) then
+			local e = esp[p]
+			if not e or e.hl.Adornee ~= c or not e.hl.Parent then
+				clearEsp(p)
+				local hl = Instance.new("Highlight"); hl.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+				hl.FillTransparency = 0.6; hl.Adornee = c; hl.Parent = gui
+				local bb = Instance.new("BillboardGui"); bb.Size = UDim2.fromOffset(160, 24); bb.StudsOffset = Vector3.new(0, 3, 0)
+				bb.AlwaysOnTop = true; bb.Adornee = c.Head; bb.Parent = gui
+				local t = Instance.new("TextLabel"); t.Size = UDim2.fromScale(1, 1); t.BackgroundTransparency = 1
+				t.Font = Enum.Font.GothamBold; t.TextSize = 13; t.TextStrokeTransparency = 0.4; t.Parent = bb
+				e = {hl = hl, bb = bb, t = t}; esp[p] = e
+			end
+			local col = mate(p) and Color3.fromRGB(70, 220, 110) or Color3.fromRGB(255, 70, 70)
+			e.hl.FillColor = col; e.hl.OutlineColor = col; e.t.TextColor3 = col
+			e.t.Text = p.DisplayName .. (r and (" · " .. math.floor((c.Head.Position - r.Position).Magnitude) .. "м") or "")
+		else
+			clearEsp(p)
+		end
+	end
+end)
+bind(Players.PlayerRemoving, clearEsp)
+
+-- ===== ноклип =====
+local ncParts, ncChar = {}, nil
+bind(RunService.Stepped, function()
+	local c = lp.Character
+	if not on.clip or not c then return end
+	if ncChar ~= c then
+		ncParts, ncChar = {}, c
+		for _, part in ipairs(c:GetDescendants()) do if part:IsA("BasePart") then table.insert(ncParts, part) end end
+		bind(c.DescendantAdded, function(part) if ncChar == c and part:IsA("BasePart") then table.insert(ncParts, part) end end)
+	end
+	for _, part in ipairs(ncParts) do
+		if part.CanCollide then part.CanCollide = false end
+	end
+end)
+
+-- ===== бесконечный прыжок =====
+bind(UIS.JumpRequest, function()
+	local h = hum()
+	if on.jump and h then h:ChangeState(Enum.HumanoidStateType.Jumping) end
+end)
+
+-- ===== полёт: джойстик — направление, камера — куда смотришь =====
+local flySpeed = 60
+local bv, bg
+local function stopFly()
+	pcall(function() bv:Destroy() end); pcall(function() bg:Destroy() end); bv, bg = nil, nil
+	local h = hum(); if h then h.PlatformStand = false end
+end
+btns.fly_cb = function() if not on.fly then stopFly() end end
+bind(RunService.RenderStepped, function()
+	if not on.fly then return end
+	local r, h = root(), hum()
+	if not (r and h) then return end
+	if not bv or bv.Parent ~= r then
+		stopFly()
+		bv = Instance.new("BodyVelocity"); bv.MaxForce = Vector3.new(1e9, 1e9, 1e9); bv.Parent = r
+		bg = Instance.new("BodyGyro"); bg.MaxTorque = Vector3.new(1e9, 1e9, 1e9); bg.P = 9e4; bg.Parent = r
+	end
+	h.PlatformStand = true
+	local cf = workspace.CurrentCamera.CFrame
+	local md = h.MoveDirection
+	local dir = Vector3.zero
+	if md.Magnitude > 0.05 then
+		local fwd = Vector3.new(cf.LookVector.X, 0, cf.LookVector.Z).Unit
+		local amount = md:Dot(fwd)
+		dir = md + Vector3.new(0, cf.LookVector.Y * amount, 0)
+	end
+	bv.Velocity = dir.Magnitude > 0 and dir.Unit * flySpeed or Vector3.zero
+	bg.CFrame = cf
+end)
+
+-- ===== свернуть: окно прячется, остаётся маленькая кнопка W1 =====
+local mini = Instance.new("TextButton")
+mini.Size = UDim2.fromOffset(28, 28); mini.Position = UDim2.new(1, -66, 0, 4); mini.Text = "—"
+mini.Font = Enum.Font.GothamBold; mini.TextSize = 14; mini.TextColor3 = Color3.new(1, 1, 1)
+mini.BackgroundColor3 = Color3.fromRGB(54, 47, 84); mini.Parent = frame
+Instance.new("UICorner", mini).CornerRadius = UDim.new(0, 8)
+local openBtn = Instance.new("TextButton")
+openBtn.Size = UDim2.fromOffset(46, 46); openBtn.Position = UDim2.new(0, 10, 0.4, 0); openBtn.Text = "W1"
+openBtn.Font = Enum.Font.GothamBold; openBtn.TextSize = 15; openBtn.TextColor3 = Color3.new(1, 1, 1)
+openBtn.BackgroundColor3 = Color3.fromRGB(124, 58, 237); openBtn.Visible = false; openBtn.Active = true; openBtn.Draggable = true; openBtn.Parent = gui
+Instance.new("UICorner", openBtn).CornerRadius = UDim.new(0, 12)
+local os2 = Instance.new("UIStroke", openBtn); os2.Color = Color3.new(1, 1, 1); os2.Thickness = 1.5
+mini.MouseButton1Click:Connect(function() frame.Visible = false; openBtn.Visible = true end)
+openBtn.MouseButton1Click:Connect(function() frame.Visible = true; openBtn.Visible = false end)
+
+-- ===== закрыть =====
+_G.W1Lite = function()
+	for _, c in ipairs(conns) do pcall(function() c:Disconnect() end) end
+	pcall(function() RunService:UnbindFromRenderStep("W1LiteAim") end)
+	pcall(function() RunService:UnbindFromRenderStep("W1LiteAura") end)
+	pcall(goHome)
+	for p in pairs(esp) do clearEsp(p) end
+	stopFly()
+	pcall(function() anchor:Destroy() end)
+	pcall(function() gui:Destroy() end)
+	_G.W1Lite = nil
+end
+close.MouseButton1Click:Connect(function() _G.W1Lite() end)
+pcall(function() game:GetService("StarterGui"):SetCore("SendNotification", {Title = "W1NTEZ Lite", Text = "Меню загружено", Duration = 4}) end)
